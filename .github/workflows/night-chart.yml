@@ -1,0 +1,45 @@
+name: night-chart
+
+# Starts every hour. Each run watches for up to ~5h50m, and the concurrency
+# group keeps exactly one watcher running (plus one queued), so there is no gap.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: night-chart
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install tools
+        run: |
+          pip install playwright requests beautifulsoup4 lxml
+          python -m playwright install --with-deps chromium
+
+      - name: Configure git
+        run: |
+          git config user.name "night-chart-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Watch for the chart and submit
+        env:
+          GA6_EMAIL: ${{ secrets.GA6_EMAIL }}
+          GA6_QUIZSIGN: ${{ secrets.GA6_QUIZSIGN }}
+          AIPIPE_TOKEN: ${{ secrets.AIPIPE_TOKEN }}
+          MODEL: google/gemini-2.5-flash
+          RUN_MINUTES: "350"
+        run: python agent/night_agent.py
