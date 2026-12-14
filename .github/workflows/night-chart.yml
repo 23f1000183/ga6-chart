@@ -1,7 +1,8 @@
 name: night-chart
 
-# Starts every hour. Each run watches for up to ~5h50m, and the concurrency
-# group keeps exactly one watcher running (plus one queued), so there is no gap.
+# Each run watches for ~5h50m and then starts the next run itself, so there is always
+# one watcher. The hourly schedule is only a backup (GitHub often skips scheduled runs).
+# The chain stops once full marks are reached or after the deadline (20 Dec, 23:59 IST).
 on:
   schedule:
     - cron: "17 * * * *"
@@ -9,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: night-chart
@@ -43,3 +45,15 @@ jobs:
           MODEL: google/gemini-2.5-flash
           RUN_MINUTES: "350"
         run: python agent/night_agent.py
+
+      - name: Start the next watcher
+        if: always() && hashFiles('stop.flag') == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(date -u +%s)" -lt "$(date -u -d '2026-12-20 18:30' +%s)" ]; then
+            gh workflow run night-chart.yml --ref main
+            echo "Next watcher started."
+          else
+            echo "Deadline passed; not starting another watcher."
+          fi
