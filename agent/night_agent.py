@@ -138,8 +138,10 @@ def capture_chart():
 
 # ---------- LLM agent via AI Pipe ----------
 AIPIPE = os.environ["AIPIPE_TOKEN"].strip()
-MODEL = os.environ.get("MODEL", "google/gemini-2.5-flash")
-LLM_URL = "https://aipipe.org/openrouter/v1/chat/completions"
+MODEL = os.environ.get("MODEL", "gpt-4.1-mini")
+if "/" in MODEL:                     # OpenRouter-style names do not work on the OpenAI proxy
+    MODEL = "gpt-4.1-mini"
+LLM_URL = "https://aipipe.org/openai/v1/chat/completions"   # AI Pipe OpenAI proxy (OpenRouter side is out of credits)
 print(f"::add-mask::{AIPIPE}", flush=True)
 MESSAGES = []          # conversation kept across retries within one open window
 LAST_CODE = ""
