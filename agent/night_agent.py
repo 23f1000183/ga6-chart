@@ -304,6 +304,7 @@ def main():
             score = float(st.get("score") or 0)
             if score >= 1:
                 log("Best score is already", score, "- nothing to do.")
+                (REPO / "stop.flag").write_text("done")
                 return
             if not st.get("active"):
                 log("not open | best score", score)
@@ -324,6 +325,7 @@ def main():
                     log("Attempt", attempt, "result:", json.dumps(res))
                     if float(res.get("score") or 0) >= 1:
                         log("FULL MARKS!")
+                        (REPO / "stop.flag").write_text("done")
                         return
                     feedback = res.get("error") or f"{res.get('correct')}/{res.get('total')} exact values"
         except Exception:
