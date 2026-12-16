@@ -33,6 +33,9 @@ points_data = json.loads(points_json_text)["points"]
 # Since 1 bucket unit = 13 pixels, 5 bucket units = 65 pixels = 25k dollars
 # Therefore, 1 bucket unit = 25k / 5 = 5000 dollars
 
+# However, the bucket values in data range from 3 to 17, but the chart y-axis max is 100k.
+# Let's verify the revenue by bucket * 5000 dollars.
+
 # Calculate revenue as bucket * 5000 dollars
 values = {}
 for p in points_data:
@@ -40,6 +43,12 @@ for p in points_data:
     bucket = p["bucket"]
     revenue = bucket * 5000
     values[label] = revenue
+
+# Verify all expected date codes are present
+expected_labels = [f"D{str(i).zfill(2)}" for i in range(1, 13)]
+missing_labels = [lbl for lbl in expected_labels if lbl not in values]
+if missing_labels:
+    raise RuntimeError(f"Missing date codes in extracted data: {missing_labels}")
 
 result = {
     "assignment": assignment_id,
