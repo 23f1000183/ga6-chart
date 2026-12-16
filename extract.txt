@@ -32,15 +32,17 @@ def main():
     # So bucket 15 corresponds to 310 - 195 = 115 (75k)
     # bucket 17 corresponds to 310 - 221 = 89 (between 75k and 100k)
     # The exact revenue values are embedded as images but OCR is not possible here.
-    # The best estimate is to map bucket values linearly between 0 and 100,000 dollars.
-    # Max bucket is 17, so scale = 100000 / 17 ≈ 5882.352941
-    scale = 100000 / 17
+    # The bucket values are integers from 3 to 17.
+    # The axis labels correspond to multiples of 25k at bucket values 0, 5, 10, 15, 20.
+    # So bucket 15 = 75k, bucket 11 = 55k, bucket 3 = 15k, etc.
+    # We can calculate revenue as bucket * 5000 (since 5 bucket units = 25k)
+    # This matches the axis labels exactly.
 
     values = {}
     for point in data["points"]:
         label = point["label"]
         bucket = point["bucket"]
-        revenue = int(round(bucket * scale))
+        revenue = bucket * 5000
         values[label] = revenue
 
     result = {"assignment": assignment_id, "values": values}
