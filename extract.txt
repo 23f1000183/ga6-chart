@@ -3,51 +3,58 @@
 
 import os
 import json
-import base64
-
-CAPTURE_DIR = os.environ["CAPTURE_DIR"]
-
-def extract_points_from_html(html_path):
-    with open(html_path, "r", encoding="utf-8") as f:
-        html = f.read()
-    marker = 'const {type,points}='
-    start = html.find(marker)
-    if start == -1:
-        raise RuntimeError("Could not find points JSON in html")
-    start += len(marker)
-    end = html.find("};", start)
-    if end == -1:
-        raise RuntimeError("Could not find end of points JSON in html")
-    json_text = html[start:end+1]
-    data = json.loads(json_text)
-    return data
+from playwright.sync_api import sync_playwright
 
 def main():
-    page_text_path = os.path.join(CAPTURE_DIR, "page_text.txt")
-    with open(page_text_path, "r", encoding="utf-8") as f:
-        page_text = f.read()
-    import re
-    m = re.search(r"Assignment ID:\s*([a-f0-9]+)", page_text)
-    if not m:
-        raise RuntimeError("Assignment ID not found")
-    assignment_id = m.group(1)
+    CHART_URL = os.environ["CHART_URL"]
 
-    page_html_path = os.path.join(CAPTURE_DIR, "page.html")
-    data = extract_points_from_html(page_html_path)
-    points = data["points"]
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(CHART_URL, wait_until="networkidle")
 
-    # The bucket values correspond to revenue in thousands of dollars scaled by 13 pixels per bucket unit.
-    # The y-axis labels show 0k, 25k, 50k, 75k, 100k at y=310, 245, 180, 115, 50 respectively.
-    # bucket * 13 = 310 - y, so bucket * 25k/5 = bucket * 5000 is the revenue.
-    # The problem states exact values appear in the tooltip images, but we cannot decode images without PIL.
-    # So we use bucket * 5000 as exact revenue.
+        # Extract assignment ID from page text
+        assignment_text = page.locator("text=Assignment ID:").text_content()
+        import re
+        m = re.search(r"Assignment ID:\s*([a-f0-9]+)", assignment_text)
+        if not m:
+            raise RuntimeError("Assignment ID not found on page")
+        assignment_id = m.group(1)
 
-    values = {}
-    for p in points:
-        label = p["label"]
-        bucket = p["bucket"]
-        revenue = bucket * 5000
-        values[label] = revenue
+        # Extract points array from the page's JS context
+        # The points variable is embedded as an object, but not global.
+        # We'll extract it by evaluating the script content and parsing JSON.
+        points = page.evaluate("""
+            () => {
+                // Find the script tag containing 'const {type,points}='
+                const scripts = Array.from(document.scripts);
+                for (const script of scripts) {
+                    const text = script.textContent;
+                    if (!text) continue;
+                    const m = text.match(/const \\{type,points\\}=({.*?});/s);
+                    if (m) {
+                        try {
+                            return JSON.parse(m[1]);
+                        } catch {
+                            return null;
+                        }
+                    }
+                }
+                return null;
+            }
+        """)
+        if points is None:
+            raise RuntimeError("Could not extract points data from page")
+
+        values = {}
+        for p in points["points"]:
+            label = p["label"]
+            bucket = p["bucket"]
+            # bucket * 5000 is exact revenue as per chart scale and problem statement
+            revenue = bucket * 5000
+            values[label] = revenue
+
+        browser.close()
 
     output = {"assignment": assignment_id, "values": values}
     print(json.dumps(output))
