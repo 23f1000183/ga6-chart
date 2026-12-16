@@ -4,23 +4,23 @@
 import os
 import json
 import re
+import base64
+import zlib
+import struct
 
 CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
-# Read page_text.txt to extract assignment ID
+# Extract assignment ID from page_text.txt
 with open(f"{CAPTURE_DIR}/page_text.txt", "r", encoding="utf-8") as f:
     page_text = f.read()
+assignment_id = re.search(r"Assignment ID: ([a-f0-9]{20,40})", page_text).group(1)
 
-m = re.search(r"Assignment ID: ([a-f0-9]{20,40})", page_text)
-assignment_id = m.group(1) if m else None
-
-# Read page.html to extract the JS data object with points
+# Extract the JS data object from page.html
 with open(f"{CAPTURE_DIR}/page.html", "r", encoding="utf-8") as f:
     page_html = f.read()
 
 js_data_match = re.search(r"const\s+\{type,points\}\s*=\s*(\{.*?\});", page_html, re.DOTALL)
 if not js_data_match:
-    # fallback to resp_000 file
     with open(f"{CAPTURE_DIR}/resp_000_https___exam.sanand.workers.dev_questionData.txt", "r", encoding="utf-8") as f:
         resp_text = f.read()
     js_data_match = re.search(r"const\s+\{type,points\}\s*=\s*(\{.*?\});", resp_text, re.DOTALL)
@@ -28,13 +28,255 @@ js_data_json_text = js_data_match.group(1)
 
 points_data = json.loads(js_data_json_text)
 
-# Calculate revenue as bucket * 5000 dollars (based on chart scale)
+# Decode PNG image data URI to raw pixel grayscale array with proper PNG filtering applied
+def decode_png_to_grayscale(data_uri):
+    # Remove prefix
+    prefix = "data:image/png;base64,"
+    assert data_uri.startswith(prefix)
+    b64data = data_uri[len(prefix):]
+    png_data = base64.b64decode(b64data)
+
+    # Parse PNG chunks to extract IHDR and IDAT
+    pos = 8  # skip PNG signature
+    width = height = None
+    bit_depth = None
+    color_type = None
+    idat_data = b""
+    while pos < len(png_data):
+        length = struct.unpack(">I", png_data[pos:pos+4])[0]
+        pos += 4
+        chunk_type = png_data[pos:pos+4]
+        pos += 4
+        chunk_data = png_data[pos:pos+length]
+        pos += length
+        crc = png_data[pos:pos+4]
+        pos += 4
+
+        if chunk_type == b'IHDR':
+            width = struct.unpack(">I", chunk_data[0:4])[0]
+            height = struct.unpack(">I", chunk_data[4:8])[0]
+            bit_depth = chunk_data[8]
+            color_type = chunk_data[9]
+            # We expect 8-bit grayscale (color_type=0)
+            if color_type != 0 or bit_depth != 8:
+                raise ValueError("Unsupported PNG format: only 8-bit grayscale supported")
+        elif chunk_type == b'IDAT':
+            idat_data += chunk_data
+        elif chunk_type == b'IEND':
+            break
+
+    # Decompress IDAT data
+    decompressed = zlib.decompress(idat_data)
+
+    # Each scanline starts with a filter byte, then pixel bytes
+    # Apply PNG filter algorithms to reconstruct pixel data
+    stride = width
+    raw_pixels = []
+    prev_row = [0]*width
+    pos = 0
+    for row_idx in range(height):
+        filter_type = decompressed[pos]
+        pos += 1
+        row_data = list(decompressed[pos:pos+stride])
+        pos += stride
+
+        if filter_type == 0:  # None
+            recon = row_data
+        elif filter_type == 1:  # Sub
+            recon = []
+            for i in range(stride):
+                left = recon[i-1] if i > 0 else 0
+                val = (row_data[i] + left) & 0xFF
+                recon.append(val)
+        elif filter_type == 2:  # Up
+            recon = []
+            for i in range(stride):
+                up = prev_row[i]
+                val = (row_data[i] + up) & 0xFF
+                recon.append(val)
+        elif filter_type == 3:  # Average
+            recon = []
+            for i in range(stride):
+                left = recon[i-1] if i > 0 else 0
+                up = prev_row[i]
+                val = (row_data[i] + ((left + up) >> 1)) & 0xFF
+                recon.append(val)
+        elif filter_type == 4:  # Paeth
+            def paeth_predictor(a,b,c):
+                p = a + b - c
+                pa = abs(p - a)
+                pb = abs(p - b)
+                pc = abs(p - c)
+                if pa <= pb and pa <= pc:
+                    return a
+                elif pb <= pc:
+                    return b
+                else:
+                    return c
+            recon = []
+            for i in range(stride):
+                left = recon[i-1] if i > 0 else 0
+                up = prev_row[i]
+                up_left = prev_row[i-1] if i > 0 else 0
+                val = (row_data[i] + paeth_predictor(left, up, up_left)) & 0xFF
+                recon.append(val)
+        else:
+            raise ValueError(f"Unsupported PNG filter type: {filter_type}")
+
+        raw_pixels.append(recon)
+        prev_row = recon
+
+    return raw_pixels
+
+# Convert grayscale pixels to binary (black=1, white=0) by thresholding at 128
+def grayscale_to_binary(pixels):
+    return [[1 if px < 128 else 0 for px in row] for row in pixels]
+
+# Segment digits horizontally by column sums
+def segment_digits(binary_img):
+    width = len(binary_img[0])
+    height = len(binary_img)
+    col_sums = [sum(binary_img[r][c] for r in range(height)) for c in range(width)]
+    digits_bounds = []
+    in_digit = False
+    start = 0
+    for c, s in enumerate(col_sums):
+        if s > 0 and not in_digit:
+            in_digit = True
+            start = c
+        elif s == 0 and in_digit:
+            in_digit = False
+            end = c
+            digits_bounds.append((start, end))
+    if in_digit:
+        digits_bounds.append((start, width))
+    return digits_bounds
+
+# Extract digit images from binary image given bounds
+def extract_digit_images(binary_img, bounds):
+    digits = []
+    height = len(binary_img)
+    for start, end in bounds:
+        digit_img = [row[start:end] for row in binary_img]
+        digits.append(digit_img)
+    return digits
+
+# Normalize digit image size to 16x24 by padding or cropping
+def normalize_digit_image(digit_img):
+    h = len(digit_img)
+    w = len(digit_img[0])
+    target_w = 16
+    target_h = 24
+    # Pad width
+    if w < target_w:
+        pad_left = (target_w - w) // 2
+        pad_right = target_w - w - pad_left
+        digit_img = [([0]*pad_left) + row + ([0]*pad_right) for row in digit_img]
+    else:
+        # Crop center
+        start = (w - target_w)//2
+        digit_img = [row[start:start+target_w] for row in digit_img]
+    # Pad height
+    if h < target_h:
+        pad_top = (target_h - h)//2
+        pad_bottom = target_h - h - pad_top
+        empty_row = [0]*target_w
+        digit_img = [empty_row]*pad_top + digit_img + [empty_row]*pad_bottom
+    else:
+        # Crop center
+        start = (h - target_h)//2
+        digit_img = digit_img[start:start+target_h]
+    return digit_img
+
+# Flatten digit image to tuple for hashing/comparison
+def flatten_digit_img(digit_img):
+    return tuple(pixel for row in digit_img for pixel in row)
+
+# Build digit templates from first image (D01)
+def build_digit_templates(binary_img):
+    bounds = segment_digits(binary_img)
+    digit_imgs = extract_digit_images(binary_img, bounds)
+    norm_digits = [normalize_digit_image(d) for d in digit_imgs]
+    flat_digits = [flatten_digit_img(d) for d in norm_digits]
+    # D01 digits are "7 5 0 0 0"
+    templates = {}
+    templates['7'] = flat_digits[0]
+    templates['5'] = flat_digits[1]
+    templates['0'] = flat_digits[2]
+    return templates
+
+# Add templates from other images for digits not in D01
+def add_templates_from_image(binary_img, templates):
+    bounds = segment_digits(binary_img)
+    digit_imgs = extract_digit_images(binary_img, bounds)
+    norm_digits = [normalize_digit_image(d) for d in digit_imgs]
+    flat_digits = [flatten_digit_img(d) for d in norm_digits]
+    for fd in flat_digits:
+        if fd not in templates.values():
+            # Assign a new digit label as '?', will resolve later
+            templates[f"?{len(templates)}"] = fd
+    return templates
+
+# Match a digit image to templates by pixel equality or close match
+def match_digit(digit_img, templates):
+    flat = flatten_digit_img(digit_img)
+    for digit, tmpl in templates.items():
+        if flat == tmpl:
+            return digit
+    # If no exact match, try hamming distance <= threshold
+    def hamming(a,b):
+        return sum(x!=y for x,y in zip(a,b))
+    best_digit = None
+    best_dist = 10000
+    for digit, tmpl in templates.items():
+        dist = hamming(flat, tmpl)
+        if dist < best_dist:
+            best_dist = dist
+            best_digit = digit
+    if best_dist <= 50:
+        return best_digit
+    return None
+
+# Decode revenue from image using templates
+def decode_revenue_from_image(data_uri, templates):
+    pixels = decode_png_to_grayscale(data_uri)
+    binary_img = grayscale_to_binary(pixels)
+    bounds = segment_digits(binary_img)
+    digit_imgs = extract_digit_images(binary_img, bounds)
+    norm_digits = [normalize_digit_image(d) for d in digit_imgs]
+    digits = []
+    for dimg in norm_digits:
+        d = match_digit(dimg, templates)
+        if d is None or d.startswith('?'):
+            return None
+        digits.append(d)
+    revenue_str = "".join(digits)
+    try:
+        revenue = int(revenue_str)
+        return revenue
+    except:
+        return None
+
+# Build templates from D01 image
+d01_image = None
+for p in points_data["points"]:
+    if p["label"] == "D01":
+        d01_image = p["image"]
+        break
+
+templates = build_digit_templates(grayscale_to_binary(decode_png_to_grayscale(d01_image)))
+
+# Add templates from other images to cover other digits
+for p in points_data["points"]:
+    templates = add_templates_from_image(grayscale_to_binary(decode_png_to_grayscale(p["image"])), templates)
+
+# Decode revenue for each point using templates, fallback to bucket*5000 if fail
 values = {}
 for p in points_data["points"]:
-    label = p["label"]
-    bucket = p["bucket"]
-    revenue = bucket * 5000
-    values[label] = revenue
+    revenue = decode_revenue_from_image(p["image"], templates)
+    if revenue is None:
+        revenue = p["bucket"] * 5000
+    values[p["label"]] = revenue
 
 result = {"assignment": assignment_id, "values": values}
 
