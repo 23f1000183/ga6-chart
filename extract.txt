@@ -4,62 +4,55 @@
 import os
 import json
 import re
-
-def decode_bucket_to_revenue(bucket):
-    # From the JS code and axis labels:
-    # bucket * 5000 = revenue in USD
-    return bucket * 5000
+from playwright.sync_api import sync_playwright
 
 def main():
-    cap_dir = os.environ["CAPTURE_DIR"]
+    chart_url = os.environ["CHART_URL"]
 
-    # Extract assignment ID from page_text.txt
-    assignment_id = None
-    page_text_file = os.path.join(cap_dir, "page_text.txt")
-    with open(page_text_file, "r", encoding="utf-8") as f:
-        for line in f:
-            if "Assignment ID:" in line:
-                assignment_id = line.split("Assignment ID:")[1].split("·")[0].strip()
-                break
-    if not assignment_id:
-        # fallback from page.html
-        page_html_file = os.path.join(cap_dir, "page.html")
-        with open(page_html_file, "r", encoding="utf-8") as f:
-            html = f.read()
-        m = re.search(r'Assignment ID:\s*<code>([a-f0-9]+)</code>', html)
-        if m:
-            assignment_id = m.group(1)
-        else:
-            raise RuntimeError("Assignment ID not found.")
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(chart_url, wait_until="networkidle")
 
-    # Extract points JSON from resp file or page.html
-    resp_file = os.path.join(cap_dir, "resp_000_https___exam.sanand.workers.dev_questionData.txt")
-    points_json_str = None
-    with open(resp_file, "r", encoding="utf-8") as f:
-        content = f.read()
-    m = re.search(r'const\s+\{type,points\}\s*=\s*(\{.*?\});', content, re.DOTALL)
-    if m:
-        points_json_str = m.group(1)
-    else:
-        # fallback to page.html
-        page_html_file = os.path.join(cap_dir, "page.html")
-        with open(page_html_file, "r", encoding="utf-8") as f:
-            html = f.read()
-        m = re.search(r'const\s+\{type,points\}\s*=\s*(\{.*?\});', html, re.DOTALL)
-        if m:
-            points_json_str = m.group(1)
-        else:
-            raise RuntimeError("Could not find points JSON in captured files.")
+        # Extract assignment ID from page content
+        assignment_id = page.locator("p:has-text('Assignment ID') code").text_content().strip()
 
-    points_data = json.loads(points_json_str)
-    points = points_data["points"]
+        # Extract points data from the page's JS context
+        points = page.evaluate("""
+            (() => {
+                // The points array is embedded in the page script as 'points'
+                // We can find the variable 'points' in the global scope or inside the script
+                // The page script defines: const {type,points} = {...};
+                // We'll try to get window.points or parse from script tags if needed.
 
-    values = {}
-    for p in points:
-        label = p["label"]
-        bucket = p["bucket"]
-        revenue = decode_bucket_to_revenue(bucket)
-        values[label] = revenue
+                // Try to find points from window if exposed
+                if (window.points) return window.points;
+
+                // Otherwise, parse from scripts
+                const scripts = document.querySelectorAll('script[type="module"]');
+                for (const script of scripts) {
+                    const text = script.textContent;
+                    const m = text.match(/const\\s+\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s);
+                    if (m) {
+                        return JSON.parse(m[1]).points;
+                    }
+                }
+                return null;
+            })()
+        """)
+
+        if not points:
+            raise RuntimeError("Could not extract points data from page.")
+
+        # bucket * 5000 = revenue USD (from chart scale)
+        values = {}
+        for p in points:
+            label = p["label"]
+            bucket = p["bucket"]
+            revenue = bucket * 5000
+            values[label] = revenue
+
+        browser.close()
 
     output = {
         "assignment": assignment_id,
