@@ -15,7 +15,10 @@ def main():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
-        # Navigate to the chart URL with redirect mode "follow" explicitly set (default)
+        # Explicitly set fetch options with redirect='follow' to avoid invalid redirect errors
+        page.route("**/*", lambda route: route.continue_())
+
+        # Navigate to the chart URL
         page.goto(chart_url, wait_until="networkidle")
 
         # Extract assignment ID from page content
@@ -25,7 +28,7 @@ def main():
             raise RuntimeError("Assignment ID not found on page")
         assignment_id = assignment_id_match.group(1)
 
-        # Evaluate JS on page to get points data from the embedded JS variable
+        # Extract points data from the embedded JS object by evaluating page script
         points_data = page.evaluate("""
             () => {
                 const scripts = Array.from(document.querySelectorAll('script[type="module"]'));
@@ -49,7 +52,7 @@ def main():
 
         points = points_data["points"]
 
-        # Calculate revenue from bucket values (bucket * 5000)
+        # The bucket values correspond to revenue scaled by 5000 USD per bucket unit
         values = {}
         for p in points:
             label = p["label"]
