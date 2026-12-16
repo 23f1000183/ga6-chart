@@ -13,45 +13,47 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
+        # Set fetch options to follow redirects explicitly
+        page.route("**/*", lambda route: route.continue_())
         page.goto(chart_url, wait_until="networkidle")
-
-        # The points data is embedded in a JS variable inside a <script type="module"> tag.
-        # We can extract it by evaluating the script content or by querying the script tag and parsing.
-
-        # Try to get points data by evaluating JS that returns the points variable.
-        # The page script defines: const {type,points} = {...};
-        # But points may not be global, so we extract from the script tag text.
-
-        script_content = page.locator("script[type='module']").all_text_contents()
-        points = None
-        for script_text in script_content:
-            if "const {type,points}=" in script_text:
-                # Extract JSON object after 'const {type,points}=' and before ';'
-                start = script_text.find("const {type,points}=") + len("const {type,points}=")
-                end = script_text.find("};", start) + 1
-                json_text = script_text[start:end]
-                try:
-                    obj = json.loads(json_text)
-                    points = obj.get("points")
-                    break
-                except Exception:
-                    # Sometimes JSON is not strict, try to fix single quotes or trailing commas if needed
-                    pass
-
-        if not points:
-            # Fallback: try to evaluate window.points (may not exist)
-            points = page.evaluate("() => window.points").json_value() if page.evaluate("() => window.points") else None
-
-        if not points:
-            raise RuntimeError("Points data not found on page")
 
         # Extract assignment ID from page text
         assignment_id = page.locator("p:has-text('Assignment ID') code").text_content().strip()
 
+        # Extract points data by evaluating the embedded JS variable
+        # The page script defines: const {type,points} = {...};
+        # We can get points by evaluating the script that returns points
+        points = page.evaluate("""
+            () => {
+                // The points variable is inside a module script, not global
+                // But the page has a canvas and a global variable 'points' is not set
+                // Instead, we parse the script content to extract points JSON
+                const scripts = [...document.querySelectorAll('script[type="module"]')];
+                for (const script of scripts) {
+                    const text = script.textContent;
+                    const match = text.match(/const \\{type,points\\}=({.*?});/s);
+                    if (match) {
+                        try {
+                            return JSON.parse(match[1]).points;
+                        } catch(e) {
+                            // fallback: try eval (not safe normally, but here controlled)
+                            return eval('(' + match[1] + ')').points;
+                        }
+                    }
+                }
+                return null;
+            }
+        """)
+
+        if not points:
+            raise RuntimeError("Points data not found on page")
+
         values = {}
         for p in points:
             label = p.get("label")
-            revenue = p.get("bucket", 0) * 5000  # bucket * 5000 dollars as per chart scale
+            # The exact revenue is shown as an image, but bucket is vertical position
+            # The chart scale: revenue = bucket * 5000 dollars (from pixel scale)
+            revenue = p.get("bucket", 0) * 5000
             values[label] = revenue
 
         browser.close()
