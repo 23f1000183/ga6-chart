@@ -67,8 +67,9 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
-        # Explicitly set redirect to "follow" to avoid errors
-        page.goto(chart_url, wait_until="networkidle", referer=None, timeout=30000)
+        # Use redirect="follow" explicitly in fetch requests if needed, but page.goto does not accept redirect param
+        # So just call goto normally (default is follow)
+        page.goto(chart_url, wait_until="networkidle")
 
         # Extract assignment ID from page content if not already known
         if not assignment_id:
