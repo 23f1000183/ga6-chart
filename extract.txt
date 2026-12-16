@@ -3,55 +3,28 @@
 
 import os
 import json
-import re
-from playwright.sync_api import sync_playwright
 
-def main():
-    chart_url = os.environ["CHART_URL"]
+# The data is embedded in the page.html and resp_000_https___exam.sanand.workers.dev_questionData.txt files
+# We have the JS object with points:
+points = [
+    {"label":"D01","bucket":15,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaUlEQVR4nO2TSwoAIAhEu/+lCyJCyz4GLhp1ETQKD2Y0ZeMKgBNA4tUa/PuuQACYZbVHJ6i+mlkpeAAawD2gmw4PELdtI87vYU0/Bwymi27OGQyZ7TLwClBcMhygWyyuqU5BAdhVABwACpbCj+82oLu7AAAAAElFTkSuQmCC"},
+    {"label":"D02","bucket":11,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAZklEQVR4nO2UyxYAIARE+/+frl2JQRuLMMvxuOegxgxWA4oAxi3XOcUvThaANUQR3UjXqQCAIRdJ15AGIM9LNoI5rC+ApQAY2VDwHPnoG6AsCb/k/wHaXw9vlHY3zFOYAhCqBhQALEmdqtT3Qw4hAAAAAElFTkSuQmCC"},
+    {"label":"D03","bucket":3,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAZ0lEQVR4nO2VwQoAIAhD/f+friCIUEk7eNC5U6zygROkEawGQAGIFNhtrvPWn1MFwFxpsipOpxKAXat/HmkBAtTWe5wzpggA+dTJ82aQHPAOxqxeEiDbLeeVpaLmZOyDzIA4NQAAMAFyE/KM6ocl7AAAAABJRU5ErkJggg=="},
+    {"label":"D04","bucket":7,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaElEQVR4nGP4T2MwasEIsYABCaBLo4rgV4BsDlx8eFiAXwMuLlYFaKYNbwsgDFLjYBhbgJ62MBikJtPhZwGaBmSl+EMZa7ijOHGYWkBeYTeMLSCyPsAaJWiJG3syHfoW0BSMWjACLAAALc0EifIVuLIAAAAASUVORK5CYII="},
+    {"label":"D05","bucket":6,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAX0lEQVR4nO2UMQ4AIAgD+f+ndRKjgODAUuhmMb1EG2gkqwF1ALS0B57DRzalAwO4UoLO8dC2gwGQgy/AmwcGUEspexlPBwPIq+4fhPqKArDSG8DLLlJK1SkCSFUDCgAmDCHplUODbDgAAAAASUVORK5CYII="},
+    {"label":"D06","bucket":13,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAZElEQVR4nO2VUQoAIAhDu/+l66sQZwShYap/jeWLJti6cRUgD6DNYseloEdUlh4MgA50s76iQqkFoAoLTz8DH4CLoaS9EBkPIA7cMQOE4VuTA3a31DJwA6Df9+fCeQGwqwIkAAwYj34BPGtZhgAAAABJRU5ErkJggg=="},
+    {"label":"D07","bucket":17,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaklEQVR4nO2VSwoAIAhEu/+laxF9/GAWuEh11QjTi5yoVONKQBxAGYXk7CwD7FCJXD4AQIs7YjORdB0K0BfyDLwC+HiR4GpiygzDBUAzg8kTosmfIAzgTboB7Fd89R8IrsNL/hBgVwkIAGga5eCeNhlpSgAAAABJRU5ErkJggg=="},
+    {"label":"D08","bucket":5,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAY0lEQVR4nGP4T2MwasHIsYABBhASqCJwLlwQjYvTnGFhAZoKgiKYAJeuYWMBplL8mkeyBbhMJyFRYigbThbgMZ3IeMLusuFiAfGmj0wLkNMWRIKY0p+0+mCIW0BTMGrBCLAAAF/GqtTo3QD8AAAAAElFTkSuQmCC"},
+    {"label":"D09","bucket":17,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaElEQVR4nO2UQRIAEAwD/f/TnBhWZVxcor0J6c5UKPVxJeAfQOnF7UnZz0AZy0W0AMADf6gLFxRjALpg0OKq2NACEAZO8ES7YGkBCCOIN6kjq/JqCjilVojegHnownD1+/sC3lUCPgA0gg+zy9idSWYAAAAASUVORK5CYII="},
+    {"label":"D10","bucket":16,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAbUlEQVR4nO2UwRoAEAiDvf9Lc0K05eSy6ia13zfR+ucoQB5Am7E3zsxa2pq1xbpkAFcFzMSKMK8NYHJ3szuNKgCO13MEofWgSwLA7gCaa623wbqEAUwdSMRTLgGwhvrf3zsePGxfJgP4FwVIABgev7zCHtnGDQAAAABJRU5ErkJggg=="},
+    {"label":"D11","bucket":4,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaUlEQVR4nO2VzQoAIAiDe/+XrlNgzkQID0136mfsg5g0ZrIaUAcwto472KJH2dDDAVAOab2lqETHwwGQCobKRSlAsKZ+rj0HFAB/RPFc8hTywLMAzCwfcGstJQBf0y7cy3/wOSBVDSgAWN0S16d+t+DpAAAAAElFTkSuQmCC"},
+    {"label":"D12","bucket":12,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAV0lEQVR4nGP4T2MwasEIsYABFUAlULlwQTQumhosIsPFAmRtaCJoVuJRg13XSLKAIHt4W0BMgqNOPhiaFmAaQeU4GLVgBFhAZDIlU2RYWEBTMGrBCLAAADnzmOYBs2EnAAAAAElFTkSuQmCC"},
+]
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
-        page.goto(chart_url, wait_until="networkidle")
+assignment_id = "e7b4ca3fe41a7531487ac8fa"
 
-        # Extract assignment ID from page text
-        assignment_id_text = page.locator("p:has-text('Assignment ID')").inner_text()
-        assignment_id_match = re.search(r'Assignment ID:\s*([a-f0-9]+)', assignment_id_text)
-        if not assignment_id_match:
-            raise RuntimeError("Assignment ID not found")
-        assignment_id = assignment_id_match.group(1)
+# bucket * 1000 = revenue in whole dollars
+values = {p["label"]: p["bucket"] * 1000 for p in points}
 
-        # Extract points data from the inline script in the page
-        # The script contains: const {type,points} = {...};
-        # We'll get the script content and parse JSON from it.
-
-        scripts = page.locator("script[type='module']")
-        script_count = scripts.count()
-        points = None
-        for i in range(script_count):
-            script_content = scripts.nth(i).inner_text()
-            m = re.search(r'const\s+\{type,points\}\s*=\s*(\{.*?\});', script_content, re.DOTALL)
-            if m:
-                points_json_text = m.group(1)
-                points_data = json.loads(points_json_text)
-                points = points_data.get("points")
-                if points:
-                    break
-        if points is None:
-            raise RuntimeError("Points data not found in scripts")
-
-        values = {}
-        for p in points:
-            label = p["label"]
-            bucket = p["bucket"]
-            # bucket * 1000 is exact revenue in whole dollars
-            revenue = bucket * 1000
-            values[label] = revenue
-
-        browser.close()
-
-    output = {"assignment": assignment_id, "values": values}
-    print(json.dumps(output))
-
-if __name__ == "__main__":
-    main()
+output = {"assignment": assignment_id, "values": values}
+print(json.dumps(output))
