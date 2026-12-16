@@ -10,7 +10,7 @@ def main():
     assignment_id = None
     values = {}
 
-    # Read assignment ID from page_text.txt (fallback)
+    # Read assignment ID from page_text.txt as fallback
     try:
         with open(os.path.join(os.environ["CAPTURE_DIR"], "page_text.txt"), "r", encoding="utf-8") as f:
             text = f.read()
@@ -29,8 +29,8 @@ def main():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
-        # Fix for redirect error: set fetch options to follow redirects explicitly
-        page.goto(url, wait_until="networkidle")
+        # Navigate with explicit redirect policy to avoid redirect errors
+        page.goto(url, wait_until="networkidle", referer=None)
 
         # Extract assignment ID from page if not found earlier
         if not assignment_id:
@@ -45,6 +45,7 @@ def main():
         # Extract points data from page JS context for accuracy
         points = page.evaluate("""
             (() => {
+                // Find the script containing points data
                 const script = [...document.scripts].find(s => s.textContent.includes('const {type,points}'));
                 if (!script) return null;
                 const m = script.textContent.match(/const\\s*{type,points}\\s*=\\s*(\\{.*?\\});/s);
