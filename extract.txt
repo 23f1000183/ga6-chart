@@ -3,60 +3,54 @@
 
 import os
 import json
-from playwright.sync_api import sync_playwright
+from bs4 import BeautifulSoup
 
-def main():
-    url = os.environ["CHART_URL"]
+CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
+# Load the saved page.html to extract assignment ID and points data
+with open(f"{CAPTURE_DIR}/page.html", "r", encoding="utf-8") as f:
+    html = f.read()
 
-        # Fix for redirect error: set fetch options with redirect='follow'
-        # Playwright does not expose fetch redirect option directly,
-        # but page.goto with wait_until='networkidle' should handle redirects properly.
-        # So just use default goto.
+soup = BeautifulSoup(html, "lxml")
 
-        page.goto(url, wait_until="networkidle")
+# Extract assignment ID from the page text
+assignment_code_tag = soup.find("code")
+assignment_id = assignment_code_tag.text.strip() if assignment_code_tag else None
 
-        # Extract assignment ID from page content
-        assignment_id = page.locator("p:has-text('Assignment ID') code").text_content().strip()
+# Extract the embedded JS object containing points data
+script_tag = None
+for script in soup.find_all("script", {"type": "module"}):
+    if "const {type,points}" in script.text:
+        script_tag = script.text
+        break
 
-        # Extract points data from the page's JS context by evaluating the module variable
-        # The page script defines const {type,points} = {...};
-        # We can extract points by evaluating the script content and parsing JSON manually.
+if not script_tag:
+    raise RuntimeError("Could not find points data script in page.html")
 
-        script_text = page.locator("script[type=module]").text_content()
+# Extract JSON object from JS code
+start = script_tag.find('={"type"')
+end = script_tag.find('};') + 1
+json_text = script_tag[start + 1 : end]
 
-        import re
-        m = re.search(r"const\s+\{type,points\}\s*=\s*(\{.*?\});", script_text, re.DOTALL)
-        if not m:
-            raise RuntimeError("Could not find points data in script")
+points_data = json.loads(json_text)
 
-        obj_text = m.group(1)
+# Calculate revenue from bucket using scale from JS draw function:
+# 4 horizontal lines spaced 65 pixels apart represent 0k, 25k, 50k, 75k, 100k
+# So 65 pixels = 25k USD
+# 1 pixel = 25k / 65 = 384.615 USD approx
+# bucket * 13 pixels = height from baseline
+# revenue = bucket * 13 * 384.615 = bucket * 5000 approx
 
-        # Extract points array JSON substring
-        m2 = re.search(r'"points"\s*:\s*(\[[^\]]*\])', obj_text)
-        if not m2:
-            raise RuntimeError("Could not find points array in data")
+def bucket_to_revenue(bucket):
+    return bucket * 5000
 
-        points_json = m2.group(1)
+values = {}
+for point in points_data["points"]:
+    label = point["label"]
+    bucket = point["bucket"]
+    revenue = bucket_to_revenue(bucket)
+    values[label] = revenue
 
-        # Parse points JSON
-        points = json.loads(points_json)
+result = {"assignment": assignment_id, "values": values}
 
-        # bucket * 1000 = revenue in dollars
-        values = {}
-        for p in points:
-            label = p.get("label")
-            bucket = p.get("bucket")
-            if label and bucket is not None:
-                values[label] = bucket * 1000
-
-        browser.close()
-
-    output = {"assignment": assignment_id, "values": values}
-    print(json.dumps(output))
-
-if __name__ == "__main__":
-    main()
+print(json.dumps(result))
