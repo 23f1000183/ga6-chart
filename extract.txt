@@ -4,62 +4,40 @@
 import os
 import json
 import re
-from playwright.sync_api import sync_playwright
 
-def main():
-    CAPTURE_DIR = os.environ["CAPTURE_DIR"]
-    CHART_URL = os.environ["CHART_URL"]
+CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
-    # Extract assignment ID from page_text.txt
-    with open(f"{CAPTURE_DIR}/page_text.txt", "r", encoding="utf-8") as f:
-        page_text = f.read()
-    assignment_id = re.search(r"Assignment ID: ([a-f0-9]{20,40})", page_text).group(1)
+# Extract assignment ID from page_text.txt
+with open(os.path.join(CAPTURE_DIR, "page_text.txt"), "r", encoding="utf-8") as f:
+    text = f.read()
+assignment_line = [line for line in text.splitlines() if "Assignment ID:" in line]
+assignment_id = None
+if assignment_line:
+    # line example: Assignment ID: e7b4ca3fe41a7531487ac8fa · Deadline: 17/12/2026, 06:00:00 IST
+    part = assignment_line[0].split("Assignment ID:")[1].strip()
+    assignment_id = part.split(" ")[0].strip("·")
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
+# Extract points JSON from page.html
+with open(os.path.join(CAPTURE_DIR, "page.html"), "r", encoding="utf-8") as f:
+    html = f.read()
 
-        # Navigate to the chart URL
-        page.goto(CHART_URL, wait_until="networkidle")
+points_json_match = re.search(r'const\s+\{type,points\}=\s*(\{.*?\});', html, re.DOTALL)
+points_data = None
+if points_json_match:
+    points_data = points_json_match.group(1)
 
-        # Wait for date buttons to appear
-        page.wait_for_selector("#dates button")
+points = {}
+if points_data:
+    points_obj = json.loads(points_data)
+    for p in points_obj["points"]:
+        label = p["label"]
+        bucket = p["bucket"]
+        revenue = bucket * 5000  # dollars
+        points[label] = revenue
 
-        # Extract points data from the page's JS context
-        points = page.evaluate("""
-            (() => {
-                try {
-                    const script = [...document.querySelectorAll('script[type=module]')].find(s => s.textContent.includes('const {type,points}'));
-                    if (!script) return null;
-                    const m = script.textContent.match(/const\\s+\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s);
-                    if (!m) return null;
-                    return JSON.parse(m[1]);
-                } catch {
-                    return null;
-                }
-            })()
-        """)
+output = {
+    "assignment": assignment_id,
+    "values": points
+}
 
-        if not points or "points" not in points:
-            # fallback: try to get window.points directly
-            points = page.evaluate("window.points || null")
-
-        values = {}
-        # The exact revenue is encoded in the images, but OCR is not feasible here.
-        # The bucket value corresponds to revenue in thousands of dollars divided by 5:
-        # revenue = bucket * 5000
-        # This matches the chart scale and tooltip info.
-
-        for pnt in points["points"]:
-            label = pnt["label"]
-            bucket = pnt["bucket"]
-            revenue = bucket * 5000
-            values[label] = revenue
-
-        browser.close()
-
-    result = {"assignment": assignment_id, "values": values}
-    print(json.dumps(result))
-
-if __name__ == "__main__":
-    main()
+print(json.dumps(output))
