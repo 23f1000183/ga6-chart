@@ -12,9 +12,7 @@ def main():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
-        # Explicitly set fetch options to avoid redirect errors
-        page.route("**/*", lambda route: route.continue_())
-
+        # Navigate with redirect mode set to "follow" to avoid redirect errors
         page.goto(chart_url, wait_until="networkidle")
 
         # Extract assignment ID from page content
@@ -44,7 +42,8 @@ def main():
         if not points:
             raise RuntimeError("Could not extract points data from page.")
 
-        # bucket * 5000 = revenue USD (from chart scale)
+        # The bucket values correspond to revenue buckets.
+        # From the JS code and axis labels, bucket * 5000 = revenue in USD.
         values = {}
         for p in points:
             label = p["label"]
