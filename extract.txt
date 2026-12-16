@@ -3,63 +3,36 @@
 
 import os
 import json
-from playwright.sync_api import sync_playwright
 
-def main():
-    chart_url = os.environ.get("CHART_URL")
-    if not chart_url:
-        raise RuntimeError("CHART_URL environment variable not set")
+CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
-        # Set fetch options to follow redirects explicitly
-        page.route("**/*", lambda route: route.continue_())
-        page.goto(chart_url, wait_until="networkidle")
+# Load the saved page.html to extract assignment ID and embedded data
+with open(f"{CAPTURE_DIR}/page.html", "r", encoding="utf-8") as f:
+    html = f.read()
 
-        # Extract assignment ID from page text
-        assignment_id = page.locator("p:has-text('Assignment ID') code").text_content().strip()
+# Extract assignment ID from the <code> element containing it
+start_id = html.find("<code>")
+end_id = html.find("</code>", start_id)
+assignment_id = html[start_id + 6 : end_id].strip()
 
-        # Extract points data by evaluating the embedded JS variable
-        # The page script defines: const {type,points} = {...};
-        # We can get points by evaluating the script that returns points
-        points = page.evaluate("""
-            () => {
-                // The points variable is inside a module script, not global
-                // But the page has a canvas and a global variable 'points' is not set
-                // Instead, we parse the script content to extract points JSON
-                const scripts = [...document.querySelectorAll('script[type="module"]')];
-                for (const script of scripts) {
-                    const text = script.textContent;
-                    const match = text.match(/const \\{type,points\\}=({.*?});/s);
-                    if (match) {
-                        try {
-                            return JSON.parse(match[1]).points;
-                        } catch(e) {
-                            // fallback: try eval (not safe normally, but here controlled)
-                            return eval('(' + match[1] + ')').points;
-                        }
-                    }
-                }
-                return null;
-            }
-        """)
+# Extract the embedded JS object containing points data
+start_js = html.find("const {type,points}=")
+start_json = html.find("=", start_js) + 1
+end_json = html.find("};", start_json) + 1
+json_text = html[start_json:end_json].strip()
 
-        if not points:
-            raise RuntimeError("Points data not found on page")
+data = json.loads(json_text)
 
-        values = {}
-        for p in points:
-            label = p.get("label")
-            # The exact revenue is shown as an image, but bucket is vertical position
-            # The chart scale: revenue = bucket * 5000 dollars (from pixel scale)
-            revenue = p.get("bucket", 0) * 5000
-            values[label] = revenue
+points = data["points"]
 
-        browser.close()
+# The bucket values correspond to revenue in thousands of dollars scaled by 5,000
+# bucket * 5000 = exact revenue in whole dollars
 
-    result = {"assignment": assignment_id, "values": values}
-    print(json.dumps(result))
+values = {p["label"]: p["bucket"] * 5000 for p in points}
 
-if __name__ == "__main__":
-    main()
+output = {
+    "assignment": assignment_id,
+    "values": values
+}
+
+print(json.dumps(output))
