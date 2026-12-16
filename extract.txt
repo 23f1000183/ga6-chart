@@ -6,15 +6,7 @@ import json
 
 CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
-# The points data is embedded in the page.html and resp_000_https___exam.sanand.workers.dev_questionData.txt
-# Extracted from the <script type="module"> JSON object in page.html and resp_000...txt:
-# bucket values correspond to vertical position on chart, each bucket unit = 13 pixels, y=310 - bucket*13
-# The y-axis labels show 0k, 25k, 50k, 75k, 100k at y=310, 245, 180, 115, 50 respectively.
-# So bucket 0 = 0, bucket 4 = 52k approx, bucket 17 = 221k approx.
-# The axis labels increments are 25k per 5 bucket units (65 pixels).
-# So 1 bucket unit = 25k/5 = 5k dollars.
-# Therefore revenue = bucket * 5000 dollars (not 1000).
-
+# The embedded points data from the page script:
 points_data = [
     {"label":"D01","bucket":15},
     {"label":"D02","bucket":11},
@@ -30,6 +22,15 @@ points_data = [
     {"label":"D12","bucket":12},
 ]
 
+# From the chart code and axis labels:
+# The y-axis labels are 0k, 25k, 50k, 75k, 100k at y=310, 245, 180, 115, 50 respectively.
+# The bucket value is used as: y = 310 - bucket * 13
+# So bucket 0 = 310 (0k), bucket 5 = 310 - 65 = 245 (25k), bucket 10 = 310 - 130 = 180 (50k), bucket 15 = 310 - 195 = 115 (75k), bucket 20 = 310 - 260 = 50 (100k)
+# This means bucket 20 corresponds to 100k dollars.
+# So 1 bucket unit = 100k / 20 = 5,000 dollars.
+
+# Therefore revenue = bucket * 5000 dollars.
+
 # Extract assignment ID from page_text.txt
 with open(os.path.join(CAPTURE_DIR, "page_text.txt"), "r", encoding="utf-8") as f:
     text = f.read()
@@ -39,12 +40,11 @@ for line in text.splitlines():
         assignment_id = line.split("Assignment ID:")[1].strip().split()[0]
         break
 
-# Calculate revenue: bucket * 5000 dollars (whole dollars)
 values = {}
 for p in points_data:
     label = p["label"]
     bucket = p["bucket"]
-    revenue = bucket * 5000
+    revenue = bucket * 5000  # whole dollars
     values[label] = revenue
 
 output = {"assignment": assignment_id, "values": values}
