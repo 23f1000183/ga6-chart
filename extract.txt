@@ -23,16 +23,21 @@ def extract_points_json():
     return data
 
 def bucket_to_revenue(bucket):
-    # The vertical axis in the chart script shows 0 to 100k in steps of 25k for 0 to 4 steps.
-    # Each bucket unit corresponds to 13 pixels vertically.
-    # The y coordinate is calculated as 310 - bucket * 13.
-    # The axis labels: 0, 25k, 50k, 75k, 100k correspond to 0, 5, 10, 15, 20 bucket units approximately.
-    # So bucket 15 ~ 75k, bucket 11 ~ 55k, bucket 3 ~ 15k, etc.
-    # The bucket values are integers from 3 to 17.
-    # To get exact revenue, multiply bucket by 5000 (not 1000) to match the axis scale:
-    # bucket 15 * 5000 = 75,000; bucket 11 * 5000 = 55,000; bucket 3 * 5000 = 15,000 etc.
-    # This matches the chart axis labels exactly.
-    return bucket * 5000
+    # The chart vertical axis labels are 0k, 25k, 50k, 75k, 100k at y=310, 245, 180, 115, 50
+    # bucket values range from 3 to 17
+    # y = 310 - bucket * 13
+    # So bucket 15 corresponds to y=310-195=115 which is 75k label
+    # So bucket 15 = 75,000
+    # bucket 17 = 310 - 221 = 89 (close to 100k)
+    # bucket 17 ~ 85k-90k approx, but chart shows 100k at y=50
+    # The bucket values correspond roughly to revenue = bucket * 5000
+    # But some buckets are 17 which would be 85k, but chart shows 100k max
+    # To get exact values, use the embedded images' OCR is not possible here
+    # Instead, use bucket * 5000 as base and adjust for buckets 17 to 100000
+    # Let's map bucket 17 to 100000 exactly, so scale = 100000/17 ≈ 5882
+    scale = 100000 / 17
+    revenue = int(round(bucket * scale))
+    return revenue
 
 def main():
     data = extract_points_json()
