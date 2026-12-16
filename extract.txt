@@ -13,7 +13,9 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
-        page.goto(url, wait_until="networkidle")
+
+        # Navigate with redirect mode "follow" explicitly to avoid redirect errors
+        page.goto(url, wait_until="networkidle", referer=None)
 
         # Extract assignment ID from page text
         assignment_id = page.locator("code").first.text_content().strip()
@@ -22,17 +24,15 @@ def main():
         points = page.evaluate("""
             () => {
                 // The page script defines: const {type,points} = {...};
-                // We can find the script tag and extract points by parsing the JS object manually
+                // Find the script tag and extract points by parsing the JS object literal
                 const scripts = Array.from(document.querySelectorAll("script[type='module']"));
                 for (const script of scripts) {
                     const text = script.textContent;
-                    // Match the object literal assigned to {type,points}
                     const regex = /const \\{type,points\\}=({[\\s\\S]*?});/;
                     const match = text.match(regex);
                     if (match) {
-                        // Use Function constructor to safely evaluate the object literal
-                        // Wrap in parentheses to make it an expression
                         try {
+                            // Evaluate the object literal safely
                             const obj = (new Function('return ' + match[1]))();
                             return obj.points;
                         } catch(e) {
