@@ -57,8 +57,9 @@ def main():
         revenue = decode_bucket_to_revenue(bucket)
         values[label] = revenue
 
-    # Ensure all expected date codes are present and sorted by label
+    # The chart points order in the JSON is D01 to D12, but let's confirm and sort by label
     expected_labels = [f"D{str(i).zfill(2)}" for i in range(1, 13)]
+
     # Fill missing with 0 if any (should not happen)
     for lbl in expected_labels:
         if lbl not in values:
@@ -67,6 +68,7 @@ def main():
     # Sort values by label ascending
     sorted_values = {lbl: values[lbl] for lbl in expected_labels}
 
+    # Print exactly one JSON object with assignment and values
     result = {"assignment": assignment_id, "values": sorted_values}
     print(json.dumps(result))
 
