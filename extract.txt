@@ -16,37 +16,37 @@ def main():
         # Extract assignment ID from page content
         assignment_id = page.locator("p:has-text('Assignment ID') code").text_content().strip()
 
-        # Extract the JS module script content
-        script_text = page.locator("script[type=module]").text_content()
+        # Extract points data from the page's JS context directly
+        # The page script defines a const {type,points} = {...}
+        # We can evaluate to get points array directly
+        points = page.evaluate("""
+            () => {
+                try {
+                    // The script defines points in a module scope, but also assigns window.points for convenience
+                    if(window.points) return window.points;
+                    // Otherwise, parse from script text
+                    const script = [...document.querySelectorAll('script[type=module]')].map(s => s.textContent).join('\\n');
+                    const m = script.match(/const\\s+\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s);
+                    if(!m) return null;
+                    const obj = JSON.parse(m[1]);
+                    return obj.points || null;
+                } catch(e) {
+                    return null;
+                }
+            }
+        """)
 
-        # Extract the points array JSON string from the script text
-        import re
-        m = re.search(r"const\s+\{type,points\}\s*=\s*(\{.*?\});", script_text, re.DOTALL)
-        if not m:
-            raise RuntimeError("Could not find points data in script")
-
-        obj_text = m.group(1)
-
-        # Extract points array JSON substring
-        m2 = re.search(r'"points"\s*:\s*(\[[^\]]*\])', obj_text)
-        if not m2:
-            raise RuntimeError("Could not find points array in data")
-
-        points_json = m2.group(1)
-
-        # Parse points JSON
-        points = json.loads(points_json)
+        if not points:
+            raise RuntimeError("Failed to extract points data from page")
 
         # points is a list of dicts with label and bucket
         # bucket * 1000 = revenue in dollars
         values = {}
         for p in points:
-            # Defensive: sometimes p might be a string if JSON parsing failed partially
-            if isinstance(p, dict):
-                label = p.get("label")
-                bucket = p.get("bucket")
-                if label and bucket is not None:
-                    values[label] = bucket * 1000
+            label = p.get("label")
+            bucket = p.get("bucket")
+            if label and bucket is not None:
+                values[label] = bucket * 1000
 
         browser.close()
 
