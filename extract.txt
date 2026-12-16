@@ -23,8 +23,6 @@ def main():
         # Extract points data by evaluating JS to return the points array directly
         points = page.evaluate("""
             () => {
-                // The page script defines: const {type,points} = {...};
-                // Find the script tag and extract points by parsing the JS object literal
                 const scripts = Array.from(document.querySelectorAll("script[type='module']"));
                 for (const script of scripts) {
                     const text = script.textContent;
@@ -32,7 +30,6 @@ def main():
                     const match = text.match(regex);
                     if (match) {
                         try {
-                            // Evaluate the object literal safely
                             const obj = (new Function('return ' + match[1]))();
                             return obj.points;
                         } catch(e) {
@@ -53,7 +50,7 @@ def main():
         # Axis labels: 0k at 310 px, 25k at 245 px, 50k at 180 px, 75k at 115 px, 100k at 50 px
         # 65 px = 25k dollars, so 1 px = 25k/65 = 384.615 dollars
         # So revenue = bucket * 13 * 384.615 = bucket * 5000 approx exactly
-        # But to be exact, calculate revenue = bucket * 13 * (25000/65)
+        # Use exact calculation for accuracy
         px_per_bucket = 13
         dollars_per_px = 25000 / 65
         values = {}
