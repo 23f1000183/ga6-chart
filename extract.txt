@@ -4,41 +4,50 @@
 import os
 import json
 import re
+from playwright.sync_api import sync_playwright
 
-CAPTURE_DIR = os.environ["CAPTURE_DIR"]
+def main():
+    CHART_URL = os.environ["CHART_URL"]
 
-# Read page.html to extract assignment ID and points JSON
-page_html_path = os.path.join(CAPTURE_DIR, "page.html")
-with open(page_html_path, "r", encoding="utf-8") as f:
-    html = f.read()
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(CHART_URL, wait_until="networkidle")
 
-# Extract assignment ID
-assignment_id_match = re.search(r'Assignment ID:\s*<code>([a-f0-9]+)</code>', html)
-assignment_id = assignment_id_match.group(1) if assignment_id_match else None
+        # Extract assignment ID from page text
+        assignment_id = page.locator("p:has-text('Assignment ID') code").text_content()
 
-# Extract the JSON object with points from the script
-points_json_match = re.search(r'const\s+\{type,points\}=\s*(\{.*?\});', html, re.DOTALL)
-points_json_text = points_json_match.group(1) if points_json_match else None
+        # Extract points data from the embedded script JSON
+        points_obj = page.evaluate("""
+            () => {
+                const script = Array.from(document.querySelectorAll('script[type=module]'))
+                    .map(s => s.textContent)
+                    .find(t => t.includes('const {type,points}'));
+                if (!script) return null;
+                const m = script.match(/const\\s+\\{type,points\\}=\\s*(\\{.*?\\});/s);
+                if (!m) return null;
+                return JSON.parse(m[1]);
+            }
+        """)
 
-values = {}
-if points_json_text:
-    points_obj = json.loads(points_json_text)
-    points = points_obj.get("points", [])
+        values = {}
+        if points_obj and "points" in points_obj:
+            points = points_obj["points"]
+            # bucket * 5000 approximates revenue from chart scale
+            for p in points:
+                label = p["label"]
+                bucket = p["bucket"]
+                revenue = bucket * 5000
+                values[label] = revenue
 
-    # Based on y-axis scale and bucket values:
-    # y = 310 - bucket*13
-    # y-axis labels at 310(0k), 245(25k), 180(50k), 115(75k), 50(100k)
-    # So bucket 15 corresponds to 75k, so revenue = bucket * 5000
+        browser.close()
 
-    for p in points:
-        label = p["label"]
-        bucket = p["bucket"]
-        revenue = bucket * 5000
-        values[label] = revenue
+    output = {
+        "assignment": assignment_id,
+        "values": values
+    }
+    print(json.dumps(output))
 
-output = {
-    "assignment": assignment_id,
-    "values": values
-}
 
-print(json.dumps(output))
+if __name__ == "__main__":
+    main()
