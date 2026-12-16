@@ -29,8 +29,8 @@ def main():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
-        # Navigate with explicit redirect policy to avoid redirect errors
-        page.goto(url, wait_until="networkidle", referer=None)
+        # Navigate with default redirect behavior (follow)
+        page.goto(url, wait_until="networkidle")
 
         # Extract assignment ID from page if not found earlier
         if not assignment_id:
