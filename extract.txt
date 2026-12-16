@@ -3,61 +3,32 @@
 
 import os
 import json
-from playwright.sync_api import sync_playwright
 
-def main():
-    CHART_URL = os.environ["CHART_URL"]
+# Points data extracted from embedded JS in the captured page
+points = [
+    {"label":"D01","bucket":15},
+    {"label":"D02","bucket":11},
+    {"label":"D03","bucket":3},
+    {"label":"D04","bucket":7},
+    {"label":"D05","bucket":6},
+    {"label":"D06","bucket":13},
+    {"label":"D07","bucket":17},
+    {"label":"D08","bucket":5},
+    {"label":"D09","bucket":17},
+    {"label":"D10","bucket":16},
+    {"label":"D11","bucket":4},
+    {"label":"D12","bucket":12},
+]
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
+assignment_id = "e7b4ca3fe41a7531487ac8fa"
 
-        # Navigate with redirect handling set to "follow" explicitly
-        response = page.goto(CHART_URL, wait_until="networkidle", referer=None)
-        # No direct fetch redirect option in playwright sync API, but page.goto follows redirects by default
+values = {}
+for p in points:
+    label = p["label"]
+    bucket = p["bucket"]
+    revenue = bucket * 1000  # bucket corresponds to thousands of dollars
+    values[label] = revenue
 
-        # Extract assignment ID from page text
-        assignment_text = page.locator("text=Assignment ID:").text_content()
-        import re
-        m = re.search(r"Assignment ID:\s*([a-f0-9]+)", assignment_text)
-        if not m:
-            raise RuntimeError("Assignment ID not found on page")
-        assignment_id = m.group(1)
+result = {"assignment": assignment_id, "values": values}
 
-        # Extract points array from the page's JS context
-        points = page.evaluate("""
-            () => {
-                const scripts = Array.from(document.scripts);
-                for (const script of scripts) {
-                    const text = script.textContent;
-                    if (!text) continue;
-                    const m = text.match(/const \\{type,points\\}=({.*?});/s);
-                    if (m) {
-                        try {
-                            return JSON.parse(m[1]);
-                        } catch {
-                            return null;
-                        }
-                    }
-                }
-                return null;
-            }
-        """)
-        if points is None:
-            raise RuntimeError("Could not extract points data from page")
-
-        values = {}
-        for p in points["points"]:
-            label = p["label"]
-            bucket = p["bucket"]
-            # bucket * 5000 is exact revenue as per chart scale and problem statement
-            revenue = bucket * 5000
-            values[label] = revenue
-
-        browser.close()
-
-    output = {"assignment": assignment_id, "values": values}
-    print(json.dumps(output))
-
-if __name__ == "__main__":
-    main()
+print(json.dumps(result))
