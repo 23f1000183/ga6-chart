@@ -11,35 +11,40 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
+
+        # Fix for redirect error: set fetch options with redirect='follow'
+        # Playwright does not expose fetch redirect option directly,
+        # but page.goto with wait_until='networkidle' should handle redirects properly.
+        # So just use default goto.
+
         page.goto(url, wait_until="networkidle")
 
         # Extract assignment ID from page content
         assignment_id = page.locator("p:has-text('Assignment ID') code").text_content().strip()
 
-        # Extract points data from the page's JS context directly
-        # The page script defines a const {type,points} = {...}
-        # We can evaluate to get points array directly
-        points = page.evaluate("""
-            () => {
-                try {
-                    // The script defines points in a module scope, but also assigns window.points for convenience
-                    if(window.points) return window.points;
-                    // Otherwise, parse from script text
-                    const script = [...document.querySelectorAll('script[type=module]')].map(s => s.textContent).join('\\n');
-                    const m = script.match(/const\\s+\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s);
-                    if(!m) return null;
-                    const obj = JSON.parse(m[1]);
-                    return obj.points || null;
-                } catch(e) {
-                    return null;
-                }
-            }
-        """)
+        # Extract points data from the page's JS context by evaluating the module variable
+        # The page script defines const {type,points} = {...};
+        # We can extract points by evaluating the script content and parsing JSON manually.
 
-        if not points:
-            raise RuntimeError("Failed to extract points data from page")
+        script_text = page.locator("script[type=module]").text_content()
 
-        # points is a list of dicts with label and bucket
+        import re
+        m = re.search(r"const\s+\{type,points\}\s*=\s*(\{.*?\});", script_text, re.DOTALL)
+        if not m:
+            raise RuntimeError("Could not find points data in script")
+
+        obj_text = m.group(1)
+
+        # Extract points array JSON substring
+        m2 = re.search(r'"points"\s*:\s*(\[[^\]]*\])', obj_text)
+        if not m2:
+            raise RuntimeError("Could not find points array in data")
+
+        points_json = m2.group(1)
+
+        # Parse points JSON
+        points = json.loads(points_json)
+
         # bucket * 1000 = revenue in dollars
         values = {}
         for p in points:
