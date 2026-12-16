@@ -30,13 +30,23 @@ def main():
     points_data = json.loads(points_json_text)
     points = points_data["points"]
 
-    # Each point has "label" and "bucket"
-    # bucket * 1000 = revenue in dollars (whole dollars)
+    # The bucket values correspond to a scale on the chart:
+    # The y-axis labels show 0k, 25k, 50k, 75k, 100k at y=310, 245, 180, 115, 50 respectively.
+    # bucket values range roughly 3 to 17.
+    # The script uses y = 310 - bucket * 13, so bucket * 13 = vertical pixels from bottom.
+    # The max bucket is 17, so max revenue corresponds to 17 * 13 = 221 pixels from bottom.
+    # The max y-axis label is 100k at y=50, so 310 - 50 = 260 pixels corresponds to 100k.
+    # So 260 pixels = 100,000 dollars, so 1 pixel = 100000/260 ≈ 384.615 dollars.
+    # bucket * 13 pixels * 384.615 dollars/pixel = bucket * 5000 dollars approx.
+    # But the example in the script shows bucket=15 for D01, which looks near 75k on chart.
+    # 15 * 5000 = 75,000 matches the chart.
+    # So revenue = bucket * 5000 dollars.
+
     values = {}
     for p in points:
         label = p["label"]
         bucket = p["bucket"]
-        revenue = bucket * 1000
+        revenue = bucket * 5000  # bucket * 5,000 dollars
         values[label] = revenue
 
     # Output JSON as requested
