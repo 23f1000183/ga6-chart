@@ -8,6 +8,13 @@ CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
 # The points data is embedded in the page.html and resp_000_https___exam.sanand.workers.dev_questionData.txt
 # Extracted from the <script type="module"> JSON object in page.html and resp_000...txt:
+# bucket values correspond to vertical position on chart, each bucket unit = 13 pixels, y=310 - bucket*13
+# The y-axis labels show 0k, 25k, 50k, 75k, 100k at y=310, 245, 180, 115, 50 respectively.
+# So bucket 0 = 0, bucket 4 = 52k approx, bucket 17 = 221k approx.
+# The axis labels increments are 25k per 5 bucket units (65 pixels).
+# So 1 bucket unit = 25k/5 = 5k dollars.
+# Therefore revenue = bucket * 5000 dollars (not 1000).
+
 points_data = [
     {"label":"D01","bucket":15},
     {"label":"D02","bucket":11},
@@ -32,14 +39,13 @@ for line in text.splitlines():
         assignment_id = line.split("Assignment ID:")[1].strip().split()[0]
         break
 
-# Compose values dictionary with exact revenue in whole dollars
+# Calculate revenue: bucket * 5000 dollars (whole dollars)
 values = {}
 for p in points_data:
     label = p["label"]
     bucket = p["bucket"]
-    revenue = bucket * 1000  # whole dollars
+    revenue = bucket * 5000
     values[label] = revenue
 
-# Output JSON object as required
 output = {"assignment": assignment_id, "values": values}
 print(json.dumps(output))
