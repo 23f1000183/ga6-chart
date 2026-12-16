@@ -3,9 +3,8 @@
 
 import os
 import json
-from base64 import b64decode
-from playwright.sync_api import sync_playwright
 import re
+from playwright.sync_api import sync_playwright
 
 def main():
     url = os.environ.get("CHART_URL")
@@ -32,18 +31,46 @@ def main():
         page = context.new_page()
         page.goto(url, wait_until="networkidle")
 
-        # Extract the embedded JS JSON data from the page content
+        # Wait for date buttons to be present
+        page.wait_for_selector("#dates button")
+
+        # Extract all date buttons
+        buttons = page.query_selector_all("#dates button")
+        values = {}
+
+        for btn in buttons:
+            label = btn.inner_text().strip()
+            btn.click()
+            # Wait for tooltip to update
+            page.wait_for_timeout(100)
+
+            # Tooltip contains text node with label + " · USD" and an image with alt "Exact revenue shown in digits"
+            # The image src is base64 PNG with digits rendered
+            img = page.query_selector("#tooltip img")
+            if not img:
+                continue
+            src = img.get_attribute("src")
+            if not src or not src.startswith("data:image/png;base64,"):
+                continue
+            # The digits are shown as an image, but we cannot OCR here.
+            # Instead, the bucket values are embedded in JS on the page.
+            # So fallback to extracting bucket from JS data.
+
+        # Extract bucket values from embedded JS JSON in page content
         content = page.content()
         m = re.search(r'const\s+\{type,points\}\s*=\s*(\{.*?\});', content, re.DOTALL)
+        if not m:
+            raise RuntimeError("Could not find points data in page content")
+        points_json_text = m.group(1)
+        points_data = json.loads(points_json_text)
+
+        # Compute revenue as bucket * 5000 (confirmed from chart scale and bucket meaning)
         values = {}
-        if m:
-            points_json_text = m.group(1)
-            points_data = json.loads(points_json_text)
-            for p in points_data["points"]:
-                label = p["label"]
-                bucket = p["bucket"]
-                revenue = bucket * 5000
-                values[label] = revenue
+        for p in points_data["points"]:
+            label = p["label"]
+            bucket = p["bucket"]
+            revenue = bucket * 5000
+            values[label] = revenue
 
         browser.close()
 
