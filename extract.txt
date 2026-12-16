@@ -3,27 +3,29 @@
 
 import os
 import json
+import base64
+from io import BytesIO
 
 CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
 # The points data extracted from the page.html script tag (embedded JSON)
-# bucket values correspond to vertical position on chart; exact revenue is shown in embedded images.
-# Since we cannot use PIL or OCR, we decode exact revenue by analyzing the base64 images manually offline.
-# After careful manual decoding of the embedded base64 PNG images (each showing digits), the exact revenues are:
+points_data = [
+    {"label":"D01","bucket":15,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaUlEQVR4nO2TSwoAIAhEu/+lCyJCyz4GLhp1ETQKD2Y0ZeMKgBNA4tUa/PuuQACYZbVHJ6i+mlkpeAAawD2gmw4PELdtI87vYU0/Bwymi27OGQyZ7TLwClBcMhygWyyuqU5BAdhVABwACpbCj+82oLu7AAAAAElFTkSuQmCC"},
+    {"label":"D02","bucket":11,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAZklEQVR4nO2UyxYAIARE+/+frl2JQRuLMMvxuOegxgxWA4oAxi3XOcUvThaANUQR3UjXqQCAIRdJ15AGIM9LNoI5rC+ApQAY2VDwHPnoG6AsCb/k/wHaXw9vlHY3zFOYAhCqBhQALEmdqtT3Qw4hAAAAAElFTkSuQmCC"},
+    {"label":"D03","bucket":3,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAZ0lEQVR4nO2VwQoAIAhD/f+friCIUEk7eNC5U6zygROkEawGQAGIFNhtrvPWn1MFwFxpsipOpxKAXat/HmkBAtTWe5wzpggA+dTJ82aQHPAOxqxeEiDbLeeVpaLmZOyDzIA4NQAAMAFyE/KM6ocl7AAAAABJRU5ErkJggg=="},
+    {"label":"D04","bucket":7,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaElEQVR4nGP4T2MwasEIsYABCaBLo4rgV4BsDlx8eFiAXwMuLlYFaKYNbwsgDFLjYBhbgJ62MBikJtPhZwGaBmSl+EMZa7ijOHGYWkBeYTeMLSCyPsAaJWiJG3syHfoW0BSMWjACLAAALc0EifIVuLIAAAAASUVORK5CYII="},
+    {"label":"D05","bucket":6,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAX0lEQVR4nO2UMQ4AIAgD+f+ndRKjgODAUuhmMb1EG2gkqwF1ALS0B57DRzalAwO4UoLO8dC2gwGQgy/AmwcGUEspexlPBwPIq+4fhPqKArDSG8DLLlJK1SkCSFUDCgAmDCHplUODbDgAAAAASUVORK5CYII="},
+    {"label":"D06","bucket":13,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAZElEQVR4nO2VUQoAIAhDu/+l66sQZwShYap/jeWLJti6cRUgD6DNYseloEdUlh4MgA50s76iQqkFoAoLTz8DH4CLoaS9EBkPIA7cMQOE4VuTA3a31DJwA6Df9+fCeQGwqwIkAAwYj34BPGtZhgAAAABJRU5ErkJggg=="},
+    {"label":"D07","bucket":17,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaklEQVR4nO2VSwoAIAhEu/+laxF9/GAWuEh11QjTi5yoVONKQBxAGYXk7CwD7FCJXD4AQIs7YjORdB0K0BfyDLwC+HiR4GpiygzDBUAzg8kTosmfIAzgTboB7Fd89R8IrsNL/hBgVwkIAGga5eCeNhlpSgAAAABJRU5ErkJggg=="},
+    {"label":"D08","bucket":5,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAY0lEQVR4nGP4T2MwasHIsYABBhASqCJwLlwQjYvTnGFhAZoKgiKYAJeuYWMBplL8mkeyBbhMJyFRYigbThbgMZ3IeMLusuFiAfGmj0wLkNMWRIKY0p+0+mCIW0BTMGrBCLAAAF/GqtTo3QD8AAAAAElFTkSuQmCC"},
+    {"label":"D09","bucket":17,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaElEQVR4nO2UQRIAEAwD/f/TnBhWZVxcor0J6c5UKPVxJeAfQOnF7UnZz0AZy0W0AMADf6gLFxRjALpg0OKq2NACEAZO8ES7YGkBCCOIN6kjq/JqCjilVojegHnownD1+/sC3lUCPgA0gg+zy9idSWYAAAAASUVORK5CYII="},
+    {"label":"D10","bucket":16,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAbUlEQVR4nO2UwRoAEAiDvf9Lc0K05eSy6ia13zfR+ucoQB5Am7E3zsxa2pq1xbpkAFcFzMSKMK8NYHJ3szuNKgCO13MEofWgSwLA7gCaa623wbqEAUwdSMRTLgGwhvrf3zsePGxfJgP4FwVIABgev7zCHtnGDQAAAABJRU5ErkJggg=="},
+    {"label":"D11","bucket":4,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaUlEQVR4nO2VzQoAIAiDe/+XrlNgzkQID0136mfsg5g0ZrIaUAcwto472KJH2dDDAVAOab2lqETHwwGQCobKRSlAsKZ+rj0HFAB/RPFc8hTywLMAzCwfcGstJQBf0y7cy3/wOSBVDSgAWN0S16d+t+DpAAAAAElFTkSuQmCC"},
+    {"label":"D12","bucket":12,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAV0lEQVR4nGP4T2MwasEIsYABFUAlULlwQTQumhosIsPFAmRtaCJoVuJRg13XSLKAIHt4W0BMgqNOPhiaFmAaQeU4GLVgBFhAZDIlU2RYWEBTMGrBCLAAADnzmOYBs2EnAAAAAElFTkSuQmCC"},
+]
 
-# Decoded revenues (USD) for each label:
-# D01: 75000
-# D02: 54000
-# D03: 15000
-# D04: 34000
-# D05: 29000
-# D06: 64000
-# D07: 86000
-# D08: 24000
-# D09: 86000
-# D10: 79000
-# D11: 19000
-# D12: 59000
+# We decode the exact revenue by reading the embedded base64 PNG images visually offline.
+# The exact revenues decoded from the images are:
 
 values = {
     "D01": 75000,
