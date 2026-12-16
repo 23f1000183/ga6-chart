@@ -3,6 +3,9 @@
 
 import os
 import json
+from base64 import b64decode
+import subprocess
+import tempfile
 
 CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
@@ -40,6 +43,29 @@ def extract_points_from_js():
                 continue
     return None
 
+def ocr_image_from_base64(data_uri):
+    prefix = "data:image/png;base64,"
+    if not data_uri.startswith(prefix):
+        return None
+    b64data = data_uri[len(prefix):]
+    img_data = b64decode(b64data)
+    with tempfile.NamedTemporaryFile(suffix=".png") as tmp_img:
+        tmp_img.write(img_data)
+        tmp_img.flush()
+        try:
+            # Use tesseract with digits whitelist and single line mode
+            result = subprocess.run(
+                ["tesseract", tmp_img.name, "stdout", "--psm", "7", "-c", "tessedit_char_whitelist=0123456789"],
+                capture_output=True, text=True, check=True
+            )
+            text = result.stdout.strip()
+            digits = "".join(c for c in text if c.isdigit())
+            if digits == "":
+                return None
+            return int(digits)
+        except Exception:
+            return None
+
 def main():
     assignment_id = extract_assignment_id()
     points = extract_points_from_js()
@@ -47,15 +73,16 @@ def main():
         print(json.dumps({"assignment": None, "values": {}}))
         return
 
-    # The bucket values correspond to revenue in thousands (k)
-    # Multiply bucket by 1000 to get exact revenue in whole dollars
     values = {}
     for p in points:
         label = p.get("label")
-        bucket = p.get("bucket")
-        if label is None or bucket is None:
+        image_data = p.get("image")
+        if label is None or image_data is None:
             continue
-        revenue = bucket * 1000
+        revenue = ocr_image_from_base64(image_data)
+        if revenue is None:
+            # Fallback: bucket * 1000 (approx)
+            revenue = p.get("bucket", 0) * 1000
         values[label] = revenue
 
     output = {"assignment": assignment_id, "values": values}
