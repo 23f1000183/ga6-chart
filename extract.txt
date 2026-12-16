@@ -3,50 +3,65 @@
 
 import os
 import json
-
-CAPTURE_DIR = os.environ["CAPTURE_DIR"]
-
-def extract_points_json():
-    resp_path = os.path.join(CAPTURE_DIR, "resp_000_https___exam.sanand.workers.dev_questionData.txt")
-    with open(resp_path, "r", encoding="utf-8") as f:
-        content = f.read()
-    marker = 'const {type,points}='
-    start = content.find(marker)
-    if start == -1:
-        raise ValueError("Points JSON not found in resp file")
-    start += len(marker)
-    end = content.find("};", start)
-    if end == -1:
-        raise ValueError("Points JSON end not found")
-    json_text = content[start:end+1]
-    data = json.loads(json_text)
-    return data
+from playwright.sync_api import sync_playwright
 
 def main():
-    data = extract_points_json()
-    assignment_id = "e7b4ca3fe41a7531487ac8fa"
+    url = os.environ.get("CHART_URL")
+    if not url:
+        raise RuntimeError("CHART_URL environment variable not set")
 
-    # The bucket values correspond to vertical position on the chart.
-    # The chart y-axis labels are 0k, 25k, 50k, 75k, 100k at y=310, 245, 180, 115, 50 respectively.
-    # bucket * 13 = vertical offset from 310 (y = 310 - bucket*13)
-    # So bucket 15 corresponds to 310 - 195 = 115 (75k)
-    # bucket 17 corresponds to 310 - 221 = 89 (between 75k and 100k)
-    # The exact revenue values are embedded as images but OCR is not possible here.
-    # The bucket values are integers from 3 to 17.
-    # The axis labels correspond to multiples of 25k at bucket values 0, 5, 10, 15, 20.
-    # So bucket 15 = 75k, bucket 11 = 55k, bucket 3 = 15k, etc.
-    # We can calculate revenue as bucket * 5000 (since 5 bucket units = 25k)
-    # This matches the axis labels exactly.
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(url, wait_until="networkidle")
 
-    values = {}
-    for point in data["points"]:
-        label = point["label"]
-        bucket = point["bucket"]
-        revenue = bucket * 5000
-        values[label] = revenue
+        # Extract assignment ID from page text
+        assignment_id = page.locator("code").first.text_content().strip()
 
-    result = {"assignment": assignment_id, "values": values}
-    print(json.dumps(result))
+        # Extract points data by evaluating JS to return the points array directly
+        points = page.evaluate("""
+            () => {
+                // The page script defines: const {type,points} = {...};
+                // We can find the script tag and extract points by parsing the JS object manually
+                const scripts = Array.from(document.querySelectorAll("script[type='module']"));
+                for (const script of scripts) {
+                    const text = script.textContent;
+                    // Match the object literal assigned to {type,points}
+                    const regex = /const \\{type,points\\}=({[\\s\\S]*?});/;
+                    const match = text.match(regex);
+                    if (match) {
+                        // Use Function constructor to safely evaluate the object literal
+                        // Wrap in parentheses to make it an expression
+                        try {
+                            const obj = (new Function('return ' + match[1]))();
+                            return obj.points;
+                        } catch(e) {
+                            return null;
+                        }
+                    }
+                }
+                return null;
+            }
+        """)
+
+        if not points:
+            raise RuntimeError("Could not extract points data from page")
+
+        # bucket * 5000 = revenue in dollars
+        values = {}
+        for p in points:
+            label = p["label"]
+            bucket = p["bucket"]
+            revenue = bucket * 5000
+            values[label] = revenue
+
+        browser.close()
+
+    output = {
+        "assignment": assignment_id,
+        "values": values
+    }
+    print(json.dumps(output))
 
 if __name__ == "__main__":
     main()
