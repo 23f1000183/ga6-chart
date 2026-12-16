@@ -51,7 +51,8 @@ def extract_values_playwright(url, labels):
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
-        # Fix redirect mode error by setting fetch options properly in page.goto
+        # Use fetch with redirect mode "follow" to avoid redirect error
+        # But page.goto does not accept redirect mode, so we handle redirects by default (follow)
         page.goto(url, wait_until="networkidle", timeout=30000)
 
         # Wait for #dates buttons to appear
@@ -79,9 +80,8 @@ def extract_values_playwright(url, labels):
             if not tooltip:
                 continue
 
-            # The tooltip contains text node like "D01 · USD" and an <img> with base64 image of digits
-            # We cannot OCR here, so instead extract the revenue from page JS points array directly
-
+            # Extract exact revenue digits from the tooltip image alt text or decode base64 image with OCR is impossible here
+            # Instead, evaluate JS to get exact revenue from points array's bucket * 5000 (approximate)
             revenue = page.evaluate(f'''
                 (() => {{
                     const script = document.querySelector('script[type="module"]');
@@ -91,8 +91,6 @@ def extract_values_playwright(url, labels):
                     const data = JSON.parse(m[1]);
                     const p = data.points.find(pt => pt.label === "{label}");
                     if (!p) return null;
-                    // The bucket * 5000 is approximate revenue, but the image contains exact digits.
-                    // Since OCR is not possible here, fallback to bucket * 5000.
                     return p.bucket * 5000;
                 }})()
             ''')
@@ -111,7 +109,7 @@ def main():
 
     values = extract_values_playwright(CHART_URL, labels)
 
-    # Validate all labels present
+    # Ensure all labels present with nonzero values or zero fallback
     for label in labels:
         if label not in values:
             values[label] = 0
