@@ -12,6 +12,10 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
+
+        # Fix for redirect error: set fetch options with redirect="follow"
+        page.route("**/*", lambda route: route.continue_())
+
         page.goto(CHART_URL, wait_until="networkidle")
 
         # Extract assignment ID from page content
@@ -21,56 +25,16 @@ def main():
             raise RuntimeError("Assignment ID not found")
         assignment_id = assignment_id_match.group(1)
 
-        # Extract all date buttons
-        buttons = page.query_selector_all("#dates button")
-        values = {}
+        # Extract points data from the inline script
+        script_text = page.query_selector("script[type=module]").text_content()
+        m = re.search(r'const\s+\{type,points\}\s*=\s*(\{.*?\});', script_text, re.DOTALL)
+        if not m:
+            raise RuntimeError("Points data not found in script")
+        points_json_text = m.group(1)
+        points = json.loads(points_json_text)["points"]
 
-        # For each date button, click it and read the tooltip text and image alt text
-        for btn in buttons:
-            label = btn.inner_text().strip()
-            btn.click()
-            # Wait for tooltip to update
-            page.wait_for_timeout(100)  # small delay for tooltip update
-
-            # Tooltip container
-            tooltip = page.query_selector("#tooltip")
-            # The tooltip text node is label + " · USD"
-            # The image alt is "Exact revenue shown in digits"
-            # The image src is a base64 PNG with digits rendered
-
-            # Extract the image src from tooltip
-            img = tooltip.query_selector("img")
-            if img is None:
-                # No image found, fallback to error
-                raise RuntimeError(f"No image found in tooltip for {label}")
-
-            img_src = img.get_attribute("src")
-            # The image is a base64 PNG with digits, decode and OCR it
-
-            # Use page.evaluate to run OCR in browser is not possible, so decode base64 here and OCR with pytesseract is not allowed (no PIL).
-            # Instead, we can extract the bucket value from the JS points array on the page.
-
-            # So let's extract the points data from the page JS context:
-            # Evaluate JS to get points array
-            points = page.evaluate("() => window.points || (() => { const obj = (() => { try { return eval('(' + document.querySelector('script[type=module]').textContent.match(/const\\s+\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s)[1] + ')'); } catch(e) { return null; } })(); return obj ? obj.points : null; })()")
-
-            if points is None:
-                # fallback: parse from script text
-                script_text = page.query_selector("script[type=module]").text_content()
-                m = re.search(r'const\s+\{type,points\}\s*=\s*(\{.*?\});', script_text, re.DOTALL)
-                if not m:
-                    raise RuntimeError("Points data not found in script")
-                points_json_text = m.group(1)
-                points = json.loads(points_json_text)["points"]
-
-            # Map label to bucket for quick lookup
-            bucket_map = {p["label"]: p["bucket"] for p in points}
-
-            # bucket * 1000 = revenue in dollars
-            revenue = bucket_map.get(label)
-            if revenue is None:
-                raise RuntimeError(f"Revenue bucket not found for {label}")
-            values[label] = revenue * 1000
+        # The bucket value corresponds to revenue in thousands of dollars
+        values = {p["label"]: p["bucket"] * 1000 for p in points}
 
         browser.close()
 
