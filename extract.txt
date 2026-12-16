@@ -7,11 +7,10 @@ import json
 CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
 # The points data is embedded in the page.html and resp_000_https___exam.sanand.workers.dev_questionData.txt
-# Extracted from the <script type="module"> JSON object "points":
-# bucket values correspond to vertical position on chart, each bucket unit = 13 pixels, and 25k per 5 bucket units.
-# From the chart axis: 0k at bucket=0, 25k at bucket=5, 50k at bucket=10, 75k at bucket=15, 100k at bucket=20.
-# So bucket * 5000 = revenue in dollars (not 1000 as previously assumed).
-# Confirming with bucket=15 => 75k, so 15*5000=75,000 matches axis label.
+# The "bucket" values correspond to vertical position on chart.
+# The y-axis labels show 0k, 25k, 50k, 75k, 100k at buckets 0, 5, 10, 15, 20 respectively.
+# So each bucket unit corresponds to 5000 dollars exactly.
+# Confirmed by bucket=15 => 75k, bucket=17 => 85k, bucket=4 => 20k, etc.
 
 points_data = [
     {"label":"D01","bucket":15},
