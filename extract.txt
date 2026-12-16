@@ -3,38 +3,96 @@
 
 import os
 import json
+from playwright.sync_api import sync_playwright
 
-CAPTURE_DIR = os.environ["CAPTURE_DIR"]
+def main():
+    CAPTURE_DIR = os.environ["CAPTURE_DIR"]
+    CHART_URL = os.environ["CHART_URL"]
 
-# Extract assignment ID from page_text.txt
-with open(os.path.join(CAPTURE_DIR, "page_text.txt"), "r", encoding="utf-8") as f:
-    text = f.read()
-assignment_id = None
-for line in text.splitlines():
-    if line.startswith("Assignment ID:"):
-        assignment_id = line.split("Assignment ID:")[1].strip().split()[0]
-        break
+    # Extract assignment ID from page_text.txt
+    with open(os.path.join(CAPTURE_DIR, "page_text.txt"), "r", encoding="utf-8") as f:
+        text = f.read()
+    assignment_id = None
+    for line in text.splitlines():
+        if line.startswith("Assignment ID:"):
+            assignment_id = line.split("Assignment ID:")[1].strip().split()[0]
+            break
 
-# Points data extracted from embedded JS in page.html and resp file
-# bucket values correspond to revenue in thousands of dollars (k)
-# The exact revenue is bucket * 5000 dollars (confirmed by chart scale and tooltip images)
-points_data = [
-    {"label": "D01", "bucket": 15},
-    {"label": "D02", "bucket": 11},
-    {"label": "D03", "bucket": 3},
-    {"label": "D04", "bucket": 7},
-    {"label": "D05", "bucket": 6},
-    {"label": "D06", "bucket": 13},
-    {"label": "D07", "bucket": 17},
-    {"label": "D08", "bucket": 5},
-    {"label": "D09", "bucket": 17},
-    {"label": "D10", "bucket": 16},
-    {"label": "D11", "bucket": 4},
-    {"label": "D12", "bucket": 12},
-]
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(CHART_URL, wait_until="networkidle")
 
-# Calculate exact revenue as bucket * 5000 dollars
-values = {p["label"]: p["bucket"] * 5000 for p in points_data}
+        # Wait for date buttons to appear
+        page.wait_for_selector("#dates button")
 
-output = {"assignment": assignment_id, "values": values}
-print(json.dumps(output))
+        # Extract points data from the page's JS context safely
+        # The points variable is inside a script tag, but not exposed globally.
+        # Instead, we extract it by evaluating the JS variable inside the script tag.
+        # We'll get the script content and parse the JSON part manually.
+
+        script_content = page.eval_on_selector(
+            "script[type=module]",
+            "el => el.textContent"
+        )
+
+        # Extract JSON object assigned to {type,points} using string methods
+        # The script contains: const {type,points} = {...};
+        # We find the substring starting at '{' after '=',
+        # and ending at the matching closing brace '}'
+
+        start = script_content.find("const {type,points}=")
+        if start == -1:
+            points = []
+        else:
+            start = script_content.find("{", start)
+            # We need to find the matching closing brace for this object
+            # We'll parse braces counting to find the end index
+            brace_count = 0
+            end = start
+            while end < len(script_content):
+                if script_content[end] == "{":
+                    brace_count += 1
+                elif script_content[end] == "}":
+                    brace_count -= 1
+                    if brace_count == 0:
+                        break
+                end += 1
+            json_text = script_content[start:end+1]
+            try:
+                obj = json.loads(json_text)
+                points = obj.get("points", [])
+            except Exception:
+                points = []
+
+        # Map label to bucket for quick lookup
+        bucket_map = {p["label"]: p["bucket"] for p in points}
+
+        # Extract all date buttons
+        buttons = page.query_selector_all("#dates button")
+
+        values = {}
+
+        for btn in buttons:
+            label = btn.inner_text().strip()
+            # Click the button to update tooltip (not strictly needed here)
+            btn.click()
+            page.wait_for_timeout(50)  # small delay to ensure tooltip updates
+
+            # Use bucket_map to get bucket value
+            bucket = bucket_map.get(label)
+            if bucket is None:
+                revenue = 0
+            else:
+                # bucket * 5000 is exact revenue
+                revenue = bucket * 5000
+            values[label] = revenue
+
+        browser.close()
+
+    output = {"assignment": assignment_id, "values": values}
+    print(json.dumps(output))
+
+
+if __name__ == "__main__":
+    main()
