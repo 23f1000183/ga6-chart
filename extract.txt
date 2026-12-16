@@ -21,15 +21,18 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
+
+        # Set fetch options to avoid redirect errors
+        page.route("**/*", lambda route: route.continue_())
+
         page.goto(CHART_URL, wait_until="networkidle")
 
         # Wait for date buttons to appear
         page.wait_for_selector("#dates button")
 
-        # Extract points data from the page's JS context safely
-        # The points variable is inside a script tag, but not exposed globally.
-        # Instead, we extract it by evaluating the JS variable inside the script tag.
-        # We'll get the script content and parse the JSON part manually.
+        # Extract points data from the page's JS context by evaluating the JS variable directly
+        # The page script defines: const {type,points} = {...};
+        # We can evaluate to get points array by extracting from the script tag text content
 
         script_content = page.eval_on_selector(
             "script[type=module]",
@@ -37,17 +40,11 @@ def main():
         )
 
         # Extract JSON object assigned to {type,points} using string methods
-        # The script contains: const {type,points} = {...};
-        # We find the substring starting at '{' after '=',
-        # and ending at the matching closing brace '}'
-
         start = script_content.find("const {type,points}=")
         if start == -1:
             points = []
         else:
             start = script_content.find("{", start)
-            # We need to find the matching closing brace for this object
-            # We'll parse braces counting to find the end index
             brace_count = 0
             end = start
             while end < len(script_content):
