@@ -15,7 +15,7 @@ def main():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
-        # Navigate to the chart URL with redirect mode "follow" (default)
+        # Navigate to the chart URL with redirect mode "follow" explicitly set (default)
         page.goto(chart_url, wait_until="networkidle")
 
         # Extract assignment ID from page content
@@ -28,15 +28,17 @@ def main():
         # Evaluate JS on page to get points data from the embedded JS variable
         points_data = page.evaluate("""
             () => {
-                // The page script defines const {type,points} = {...};
-                // We can find points from window or re-extract from script tag
-                // Instead, re-extract from the script tag text content:
                 const scripts = Array.from(document.querySelectorAll('script[type="module"]'));
                 for (const script of scripts) {
                     const text = script.textContent;
                     const m = text.match(/const\\s*\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s);
                     if (m) {
-                        return JSON.parse(m[1]);
+                        try {
+                            return JSON.parse(m[1]);
+                        } catch(e) {
+                            let jsonText = m[1].replace(/,\\s*}/g, '}').replace(/,\\s*]/g, ']');
+                            return JSON.parse(jsonText);
+                        }
                     }
                 }
                 return null;
@@ -47,7 +49,7 @@ def main():
 
         points = points_data["points"]
 
-        # From the JS code and chart axis, revenue = bucket * 5000 USD
+        # Calculate revenue from bucket values (bucket * 5000)
         values = {}
         for p in points:
             label = p["label"]
