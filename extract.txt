@@ -14,8 +14,8 @@ def main():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
-        # Navigate with default redirect mode (follow)
-        page.goto(url, wait_until="networkidle")
+        # Navigate with explicit redirect mode "follow" (default) and wait until load
+        page.goto(url, wait_until="load")
 
         # Extract assignment ID from page text
         assignment_id = page.locator("code").first.text_content().strip()
