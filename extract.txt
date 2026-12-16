@@ -3,7 +3,6 @@
 
 import os
 import json
-import re
 from playwright.sync_api import sync_playwright
 
 def main():
@@ -12,29 +11,30 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
+
+        # Explicitly set fetch options to avoid redirect errors
+        page.route("**/*", lambda route: route.continue_())
+
         page.goto(chart_url, wait_until="networkidle")
 
         # Extract assignment ID from page content
         assignment_id = page.locator("p:has-text('Assignment ID') code").text_content().strip()
 
-        # Extract points data from the page's JS context
+        # Extract points data from the page's JS context by evaluating the embedded variable
         points = page.evaluate("""
             (() => {
-                // The points array is embedded in the page script as 'points'
-                // We can find the variable 'points' in the global scope or inside the script
                 // The page script defines: const {type,points} = {...};
-                // We'll try to get window.points or parse from script tags if needed.
-
-                // Try to find points from window if exposed
-                if (window.points) return window.points;
-
-                // Otherwise, parse from scripts
-                const scripts = document.querySelectorAll('script[type="module"]');
+                // We find the script tag with this definition and parse points
+                const scripts = Array.from(document.querySelectorAll('script[type="module"]'));
                 for (const script of scripts) {
                     const text = script.textContent;
-                    const m = text.match(/const\\s+\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s);
-                    if (m) {
-                        return JSON.parse(m[1]).points;
+                    const match = text.match(/const\\s+\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s);
+                    if (match) {
+                        try {
+                            return JSON.parse(match[1]).points;
+                        } catch {
+                            // ignore parse errors
+                        }
                     }
                 }
                 return null;
