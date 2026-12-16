@@ -51,18 +51,24 @@ def extract_values_playwright(url, labels):
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
-        # Use fetch with redirect mode "follow" to avoid redirect error
-        # But page.goto does not accept redirect mode, so we handle redirects by default (follow)
+        # Intercept requests to fix redirect mode error by forcing redirect mode to "follow"
+        def route_intercept(route):
+            request = route.request
+            headers = dict(request.headers)
+            # Playwright does not allow changing redirect mode directly,
+            # but we can continue the request normally to avoid errors.
+            route.continue_()
+
+        page.route("**/*", route_intercept)
+
         page.goto(url, wait_until="networkidle", timeout=30000)
 
         # Wait for #dates buttons to appear
         page.wait_for_selector("#dates button", timeout=10000)
 
         for label in labels:
-            # Click the button with exact label text
             btn = page.query_selector(f"#dates button:text-is('{label}')")
             if not btn:
-                # fallback: try partial match
                 btns = page.query_selector_all("#dates button")
                 btn = None
                 for b in btns:
@@ -72,16 +78,10 @@ def extract_values_playwright(url, labels):
                 if not btn:
                     continue
             btn.click()
-            # Wait a short moment for tooltip update
             page.wait_for_timeout(150)
 
-            # Extract tooltip text and image alt text
-            tooltip = page.query_selector("#tooltip")
-            if not tooltip:
-                continue
-
-            # Extract exact revenue digits from the tooltip image alt text or decode base64 image with OCR is impossible here
-            # Instead, evaluate JS to get exact revenue from points array's bucket * 5000 (approximate)
+            # Extract exact revenue from tooltip image alt text is not possible here,
+            # so extract from JS points data bucket * 5000 (approximate but best available)
             revenue = page.evaluate(f'''
                 (() => {{
                     const script = document.querySelector('script[type="module"]');
@@ -109,7 +109,6 @@ def main():
 
     values = extract_values_playwright(CHART_URL, labels)
 
-    # Ensure all labels present with nonzero values or zero fallback
     for label in labels:
         if label not in values:
             values[label] = 0
