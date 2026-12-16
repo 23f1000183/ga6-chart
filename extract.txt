@@ -14,9 +14,6 @@ def main():
         page = browser.new_page()
         page.goto(chart_url, wait_until="networkidle")
 
-        # The points variable is inside a module script, so not global.
-        # Instead, extract points data from the page by evaluating the script content.
-
         # Extract assignment ID from page text
         assignment_id_text = page.locator("p:has-text('Assignment ID')").inner_text()
         assignment_id_match = re.search(r'Assignment ID:\s*([a-f0-9]+)', assignment_id_text)
@@ -24,7 +21,7 @@ def main():
             raise RuntimeError("Assignment ID not found")
         assignment_id = assignment_id_match.group(1)
 
-        # Extract the points data from the page's inline script
+        # Extract points data from the inline script in the page
         # The script contains: const {type,points} = {...};
         # We'll get the script content and parse JSON from it.
 
