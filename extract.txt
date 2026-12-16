@@ -39,6 +39,11 @@ def main():
     data = extract_points_from_html(page_html_path)
     points = data["points"]
 
+    # The bucket values are integers but the revenue is bucket * 5000 USD
+    # However, the chart y-axis labels show 0k, 25k, 50k, 75k, 100k at y=310, 245, 180, 115, 50
+    # The bucket values range from 3 to 17, so revenue range is 15k to 85k approx
+    # The bucket * 5000 matches the chart scale exactly
+
     values = {}
     for p in points:
         label = p["label"]
@@ -46,12 +51,16 @@ def main():
         revenue = decode_bucket_to_revenue(bucket)
         values[label] = revenue
 
+    # Verify all expected labels present
     expected_labels = [f"D{str(i).zfill(2)}" for i in range(1,13)]
-    for lbl in expected_labels:
-        if lbl not in values:
-            raise ValueError(f"Missing date code {lbl} in extracted data")
+    missing = [lbl for lbl in expected_labels if lbl not in values]
+    if missing:
+        raise ValueError(f"Missing date codes in extracted data: {missing}")
 
-    result = {"assignment": assignment_id, "values": values}
+    # Sort values by label order D01..D12 for consistent output
+    sorted_values = {lbl: values[lbl] for lbl in expected_labels}
+
+    result = {"assignment": assignment_id, "values": sorted_values}
     print(json.dumps(result))
 
 if __name__ == "__main__":
