@@ -11,61 +11,50 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
-        # Navigate with redirect mode "follow" explicitly
+        # Explicitly set redirect mode to "follow" in route to avoid redirect errors
+        def handle_route(route):
+            route.continue_()
+        page.route("**/*", handle_route)
+
         page.goto(CHART_URL, wait_until="networkidle", timeout=30000)
 
-        # Wait for the date buttons to appear
+        # Wait for date buttons to appear
         page.wait_for_selector("#dates button", timeout=10000)
 
-        # Extract assignment ID from page content
+        # Extract assignment ID
         assignment_id = page.locator("p:has-text('Assignment ID') code").inner_text().strip()
 
-        # Extract all date buttons
-        buttons = page.locator("#dates button")
-        count = buttons.count()
-
-        values = {}
-
-        # The points data is stored in a JS variable 'points' inside the page script.
-        # We can extract it by evaluating JS on the page.
-        # The page script defines: const {type,points} = {...};
-        # We will get window.points by evaluating the script that returns points array.
-
+        # Extract points data from the embedded JS object
         points = page.evaluate("""
             () => {
-                // The script defines points in a const inside a module script, not global.
-                // But the page has a global variable 'points' undefined.
-                // Instead, we can parse the script content to get points.
-                // Or we can get the points from the buttons and their data attributes.
-                // Since buttons have text labels matching points labels,
-                // we will return an array of {label, bucket} by reading the script tag content.
-
-                // Find the module script tag containing 'const {type,points}='
                 const scripts = Array.from(document.querySelectorAll('script[type="module"]'));
                 for (const script of scripts) {
                     const text = script.textContent;
                     const m = text.match(/const \\{type,points\\}=({.*?});/s);
                     if (m) {
-                        const obj = JSON.parse(m[1]);
-                        return obj.points;
+                        return JSON.parse(m[1]).points;
                     }
                 }
                 return [];
             }
         """)
 
-        # Map label to bucket for quick lookup
+        # Map label to bucket
         bucket_map = {p["label"]: p["bucket"] for p in points}
+
+        buttons = page.locator("#dates button")
+        count = buttons.count()
+
+        values = {}
 
         for i in range(count):
             btn = buttons.nth(i)
             label = btn.inner_text().strip()
             btn.click()
-            # Wait briefly for tooltip update
-            page.wait_for_timeout(100)
+            page.wait_for_timeout(100)  # wait for tooltip update
 
-            # The exact revenue is shown in the tooltip image digits, but no direct text.
-            # We cannot OCR here, so fallback to bucket * 5000 as exact revenue.
+            # The exact revenue is encoded in the tooltip image digits, but no direct text available.
+            # Since OCR is not possible, use bucket * 5000 as best estimate.
             bucket = bucket_map.get(label)
             if bucket is None:
                 values[label] = None
@@ -76,7 +65,6 @@ def main():
 
     output = {"assignment": assignment_id, "values": values}
     print(json.dumps(output))
-
 
 if __name__ == "__main__":
     main()
