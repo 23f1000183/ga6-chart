@@ -3,59 +3,49 @@
 
 import os
 import json
-from playwright.sync_api import sync_playwright
+import re
+
+CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
 def main():
-    CAPTURE_DIR = os.environ["CAPTURE_DIR"]
-    CHART_URL = os.environ["CHART_URL"]
+    # Read page.html to extract assignment ID and points JSON
+    page_html_path = os.path.join(CAPTURE_DIR, "page.html")
+    with open(page_html_path, "r", encoding="utf-8") as f:
+        html = f.read()
 
-    # Extract assignment ID from page_text.txt
-    with open(os.path.join(CAPTURE_DIR, "page_text.txt"), encoding="utf-8") as f:
-        text = f.read()
-    assignment_line = [line for line in text.splitlines() if "Assignment ID:" in line]
-    assignment_id = None
-    if assignment_line:
-        part = assignment_line[0].split("Assignment ID:")[1].strip()
-        assignment_id = part.split(" ")[0].strip("·")
+    # Extract assignment ID from html
+    assignment_id_match = re.search(r'Assignment ID:\s*<code>([a-f0-9]+)</code>', html)
+    if not assignment_id_match:
+        raise RuntimeError("Assignment ID not found")
+    assignment_id = assignment_id_match.group(1)
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
-        page.goto(CHART_URL, wait_until="networkidle")
+    # Extract the JSON object with points from the <script type="module"> block
+    # The JSON is after: const {type,points}=<JSON>;
+    points_match = re.search(r'const\s+\{type,points\}=(\{.*?\});', html, re.DOTALL)
+    if not points_match:
+        raise RuntimeError("Points JSON not found")
+    points_json_text = points_match.group(1)
 
-        # Wait for the date buttons container
-        page.wait_for_selector("#dates")
+    # Parse JSON
+    points_data = json.loads(points_json_text)
+    points = points_data["points"]
 
-        # Extract all date buttons
-        buttons = page.query_selector_all("#dates button")
-        values = {}
+    # Each point has "label" and "bucket"
+    # bucket * 1000 = revenue in dollars (whole dollars)
+    values = {}
+    for p in points:
+        label = p["label"]
+        bucket = p["bucket"]
+        revenue = bucket * 1000
+        values[label] = revenue
 
-        # The points data is embedded in a JS variable inside a <script> tag.
-        # We can extract it by evaluating a script that returns the points array from the page's script.
-        # The page does not expose 'points' globally, but it is assigned inside a module script.
-        # Instead, we can extract the points data from the page by reading the script tag content and parsing JSON.
+    # Output JSON as requested
+    output = {
+        "assignment": assignment_id,
+        "values": values
+    }
+    print(json.dumps(output))
 
-        # Extract the points JSON from the page's script tag
-        script_content = page.eval_on_selector("script[type=module]", "el => el.textContent")
-        import re
-        m = re.search(r'const\s+\{type,points\}=\s*(\{.*?\});', script_content, re.DOTALL)
-        points = []
-        if m:
-            points_json_text = m.group(1)
-            points_data = json.loads(points_json_text)
-            points = points_data["points"]
-
-        # Now for each button, get label and bucket from points and calculate revenue = bucket * 5000
-        for i, btn in enumerate(buttons):
-            label = btn.inner_text().strip()
-            bucket = points[i]["bucket"]
-            revenue = bucket * 5000
-            values[label] = revenue
-
-        browser.close()
-
-    result = {"assignment": assignment_id, "values": values}
-    print(json.dumps(result))
 
 if __name__ == "__main__":
     main()
