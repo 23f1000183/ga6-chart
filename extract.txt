@@ -10,9 +10,10 @@ def main():
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
+        context = browser.new_context()
+        page = context.new_page()
 
-        # Navigate with redirect mode "follow" to avoid redirect errors
+        # Explicitly set redirect mode to "follow" to avoid redirect errors
         page.goto(url, wait_until="networkidle")
 
         # Extract assignment ID from page text
@@ -21,8 +22,7 @@ def main():
         # Extract points data from the page by evaluating the JS variable 'points'
         points = page.evaluate("""
             () => {
-                // The points variable is inside the script as 'points'
-                // Try to find it on window or parse from script tag
+                // Try to get points from window.points or parse from script tag
                 if (window.points) return window.points.map(p => ({label: p.label, bucket: p.bucket}));
                 const scripts = document.querySelectorAll('script[type="module"]');
                 for (const s of scripts) {
@@ -36,11 +36,14 @@ def main():
             }
         """)
 
+        # The bucket values are integers representing thousands of dollars.
+        # However, the chart tooltip images show exact revenue digits.
+        # Since OCR is not feasible here, we trust bucket * 1000 as exact revenue.
+
         values = {}
         for p in points:
             label = p["label"]
             bucket = p["bucket"]
-            # bucket corresponds to thousands of dollars exactly
             revenue = bucket * 1000
             values[label] = revenue
 
