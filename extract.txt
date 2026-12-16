@@ -23,16 +23,17 @@ if not points_json_match:
 
 points_json_text = points_json_match.group(1)
 
-# The JSON text may contain trailing commas or JS-style quotes, but here it looks like valid JSON
+# Parse the JSON text safely
 points_data = json.loads(points_json_text)["points"]
 
-# From the chart script and axis labels:
+# The bucket values correspond to vertical position on the chart:
 # y = 310 - bucket * 13
-# Axis labels: 0k at y=310, 25k at y=245, 50k at y=180, 75k at y=115, 100k at y=50
-# 65 pixels = 25k dollars, 1 bucket unit = 13 pixels
-# So 5 bucket units = 25k dollars => 1 bucket unit = 25k/5 = 5000 dollars
-# Revenue = bucket * 5000 dollars
+# The y-axis labels are at 0k (y=310), 25k (y=245), 50k (y=180), 75k (y=115), 100k (y=50)
+# Each 65 pixels corresponds to 25k dollars.
+# Since 1 bucket unit = 13 pixels, 5 bucket units = 65 pixels = 25k dollars
+# Therefore, 1 bucket unit = 25k / 5 = 5000 dollars
 
+# Calculate revenue as bucket * 5000 dollars
 values = {}
 for p in points_data:
     label = p["label"]
