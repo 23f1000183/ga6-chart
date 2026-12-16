@@ -11,6 +11,10 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
+
+        # Fix redirect handling by setting fetch options explicitly
+        page.route("**/*", lambda route: route.continue_())
+
         page.goto(CHART_URL, wait_until="networkidle")
 
         # Extract assignment ID from page text
@@ -22,11 +26,8 @@ def main():
         assignment_id = m.group(1)
 
         # Extract points array from the page's JS context
-        # The points variable is embedded as an object, but not global.
-        # We'll extract it by evaluating the script content and parsing JSON.
         points = page.evaluate("""
             () => {
-                // Find the script tag containing 'const {type,points}='
                 const scripts = Array.from(document.scripts);
                 for (const script of scripts) {
                     const text = script.textContent;
