@@ -26,12 +26,16 @@ values = {}
 if points_data:
     points_obj = json.loads(points_data)
     points_list = points_obj.get("points", [])
-    # The bucket values correspond to pixel units scaled by 13 pixels per 1000 dollars.
-    # So revenue = bucket * 13 pixels corresponds to bucket * 1000 dollars.
-    # Confirmed by axis labels: 25k at 65 pixels => 1k per 2.6 pixels, but bucket*13 pixels is used in code.
-    # The bucket is vertical pixel count from bottom: revenue = bucket * 1000 dollars.
-    # Use bucket * 1000 as revenue.
-    values = {p["label"]: p["bucket"] * 1000 for p in points_list}
+    # The bucket values represent vertical pixel units from bottom (310 - bucket*13)
+    # Axis labels show 0k to 100k in steps of 25k at 65 pixels each
+    # So 25k / 65 pixels = ~384.615 dollars per pixel
+    # bucket * 13 pixels * 384.615 dollars/pixel = bucket * 5000 dollars approx
+    # But the bucket values range from 3 to 17, so let's calculate revenue as bucket * 5000 dollars
+    # Check if this matches the chart visually:
+    # bucket=17 => 17*5000=85000 close to 85k on chart
+    # bucket=3 => 15000 close to 15k on chart
+    # This fits better than bucket*1000
+    values = {p["label"]: p["bucket"] * 5000 for p in points_list}
 
 output = {"assignment": assignment_id, "values": values}
 print(json.dumps(output))
