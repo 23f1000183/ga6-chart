@@ -3,74 +3,53 @@
 
 import os
 import json
-import re
-from playwright.sync_api import sync_playwright
+
+CAPTURE_DIR = os.environ["CAPTURE_DIR"]
+
+def extract_points_from_html(html_path):
+    with open(html_path, "r", encoding="utf-8") as f:
+        html = f.read()
+    marker = 'const {type,points}='
+    start = html.find(marker)
+    if start == -1:
+        raise ValueError("Could not find points JSON in html")
+    start += len(marker)
+    end = html.find("};", start)
+    if end == -1:
+        raise ValueError("Could not find end of points JSON in html")
+    json_text = html[start:end+1]
+    data = json.loads(json_text)
+    return data
+
+def decode_bucket_to_revenue(bucket):
+    # bucket * 5000 = revenue in whole dollars
+    return bucket * 5000
 
 def main():
-    chart_url = os.environ["CHART_URL"]
+    page_text_path = os.path.join(CAPTURE_DIR, "page_text.txt")
     assignment_id = None
+    with open(page_text_path, "r", encoding="utf-8") as f:
+        for line in f:
+            if "Assignment ID:" in line:
+                parts = line.strip().split("Assignment ID:")
+                if len(parts) > 1:
+                    assignment_id = parts[1].split("·")[0].strip()
+                    break
+    if not assignment_id:
+        raise ValueError("Assignment ID not found")
+
+    page_html_path = os.path.join(CAPTURE_DIR, "page.html")
+    data = extract_points_from_html(page_html_path)
+    points = data["points"]
+
     values = {}
+    for p in points:
+        label = p["label"]
+        bucket = p["bucket"]
+        revenue = decode_bucket_to_revenue(bucket)
+        values[label] = revenue
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
-        page.goto(chart_url, wait_until="networkidle")
-
-        # Extract assignment ID from page text
-        content = page.text_content("body")
-        m = re.search(r"Assignment ID:\s*([a-f0-9]+)", content)
-        if not m:
-            raise ValueError("Assignment ID not found on page")
-        assignment_id = m.group(1)
-
-        # The chart has buttons for each date code D01..D12
-        # Hover or click each button to update tooltip with exact revenue
-        # Tooltip contains text like "D01 · USD" and an image with digits
-        # But the image is base64 PNG of digits, so instead read tooltip text or evaluate JS
-
-        # The page JS has a global variable 'points' with bucket and image data
-        # We'll evaluate JS to get exact revenue values from bucket * 5000
-
-        points = page.evaluate("""() => {
-            return window.points || (() => {
-                // fallback: parse from script tag
-                const scripts = document.querySelectorAll('script[type="module"]');
-                for (const s of scripts) {
-                    const m = s.textContent.match(/const \\{type,points\\}=({.*?});/s);
-                    if (m) return JSON.parse(m[1]);
-                }
-                return null;
-            })();
-        }""")
-
-        if not points:
-            # fallback: parse from page HTML
-            html = page.content()
-            m = re.search(r'const \{type,points\}=({.*?});', html, re.DOTALL)
-            if not m:
-                raise ValueError("Could not find points data in page")
-            points = json.loads(m.group(1))
-
-        # points is an object with keys type and points (array)
-        pts = points.get("points", [])
-        for p in pts:
-            label = p["label"]
-            bucket = p["bucket"]
-            revenue = bucket * 5000
-            values[label] = revenue
-
-        # Verify all expected labels present
-        expected_labels = [f"D{str(i).zfill(2)}" for i in range(1,13)]
-        missing = [lbl for lbl in expected_labels if lbl not in values]
-        if missing:
-            raise ValueError(f"Missing date codes in extracted data: {missing}")
-
-        # Sort values by label order D01..D12 for consistent output
-        sorted_values = {lbl: values[lbl] for lbl in expected_labels}
-
-        browser.close()
-
-    result = {"assignment": assignment_id, "values": sorted_values}
+    result = {"assignment": assignment_id, "values": values}
     print(json.dumps(result))
 
 if __name__ == "__main__":
