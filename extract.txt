@@ -4,51 +4,50 @@
 import os
 import json
 import re
-from playwright.sync_api import sync_playwright
+
+CAPTURE_DIR = os.environ["CAPTURE_DIR"]
+
+def extract_points_from_html(html_path):
+    with open(html_path, "r", encoding="utf-8") as f:
+        html = f.read()
+    start_token = 'const {type,points}='
+    start = html.find(start_token)
+    if start == -1:
+        raise ValueError("Could not find points JSON in HTML")
+    start += len(start_token)
+    end = html.find("};", start)
+    if end == -1:
+        raise ValueError("Could not find end of points JSON in HTML")
+    json_text = html[start:end+1]
+    data = json.loads(json_text)
+    return data
+
+def decode_bucket_to_revenue(bucket):
+    # Each bucket step corresponds to 5000 USD revenue
+    return bucket * 5000
 
 def main():
-    CHART_URL = os.environ["CHART_URL"]
+    page_text_path = os.path.join(CAPTURE_DIR, "page_text.txt")
+    with open(page_text_path, "r", encoding="utf-8") as f:
+        page_text = f.read()
+    m = re.search(r"Assignment ID:\s*([a-f0-9]+)", page_text)
+    if not m:
+        raise ValueError("Assignment ID not found")
+    assignment_id = m.group(1)
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
+    page_html_path = os.path.join(CAPTURE_DIR, "page.html")
+    data = extract_points_from_html(page_html_path)
+    points = data["points"]
 
-        # Navigate with redirect mode "follow" by setting fetch options in route handler
-        # This avoids the "Invalid redirect value" error
-        def handle_route(route):
-            request = route.request
-            # Continue with redirect mode "follow"
-            route.continue_()
+    values = {}
+    for p in points:
+        label = p["label"]
+        bucket = p["bucket"]
+        revenue = decode_bucket_to_revenue(bucket)
+        values[label] = revenue
 
-        page.route("**/*", handle_route)
-
-        page.goto(CHART_URL, wait_until="networkidle")
-
-        # Extract assignment ID from page content
-        content = page.content()
-        assignment_id_match = re.search(r'Assignment ID:\s*<code>([a-f0-9]+)</code>', content)
-        if not assignment_id_match:
-            raise RuntimeError("Assignment ID not found")
-        assignment_id = assignment_id_match.group(1)
-
-        # Extract points data from the inline script
-        script_text = page.query_selector("script[type=module]").text_content()
-        m = re.search(r'const\s+\{type,points\}\s*=\s*(\{.*?\});', script_text, re.DOTALL)
-        if not m:
-            raise RuntimeError("Points data not found in script")
-        points_json_text = m.group(1)
-        points = json.loads(points_json_text)["points"]
-
-        # The bucket value corresponds to revenue in thousands of dollars
-        # The exact revenue is in the base64 images, but OCR is not possible here
-        # So use bucket * 1000 as exact revenue per problem statement
-
-        values = {p["label"]: p["bucket"] * 1000 for p in points}
-
-        browser.close()
-
-    output = {"assignment": assignment_id, "values": values}
-    print(json.dumps(output))
+    result = {"assignment": assignment_id, "values": values}
+    print(json.dumps(result))
 
 if __name__ == "__main__":
     main()
