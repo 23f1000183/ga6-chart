@@ -3,31 +3,24 @@
 
 import os
 import json
-import base64
-from io import BytesIO
-
 from playwright.sync_api import sync_playwright
 
 def main():
-    CAPTURE_DIR = os.environ["CAPTURE_DIR"]
     CHART_URL = os.environ["CHART_URL"]
 
-    # Use playwright to open the live chart URL and extract data from JS variables
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
+
+        # Correct usage: wait_until is valid, wait_for_load_state is not a parameter of goto()
         page.goto(CHART_URL, wait_until="networkidle")
 
-        # Extract assignment ID from page content
+        # Extract assignment ID from the page
         assignment_id = page.eval_on_selector("code", "el => el.textContent.trim()")
 
-        # Extract points data from the page's JS context
+        # Extract points data from the embedded script JSON
         points = page.evaluate("""
             () => {
-                // The points data is in the script as a const {type,points} = {...}
-                // We can find the variable 'points' by scanning window or by re-parsing script
-                // But simpler: the page has a global variable 'points' in the script? No.
-                // Instead, re-extract from the script tag text content:
                 const scripts = Array.from(document.querySelectorAll("script[type='module']"));
                 for (const script of scripts) {
                     const text = script.textContent;
@@ -40,15 +33,8 @@ def main():
             }
         """)
 
-        # For each point, decode the bucket value to revenue in dollars
-        # The bucket is an integer; from the chart code, y = 310 - bucket*13
-        # The y-axis labels show 0k, 25k, 50k, 75k, 100k at y=310, 245, 180, 115, 50
-        # So bucket 0 = 0, bucket 25 = 25k, bucket 15 = 15k? No, bucket is not direct dollars.
-        # But from the code, the y-axis labels are multiples of 25k, and bucket*13 is pixel offset.
-        # So bucket * 25k/5 = bucket * 5k? Let's check:
-        # bucket 17 corresponds to about 85k (17*5k=85k), matches the chart points.
-        # So revenue = bucket * 5000 dollars.
-
+        # Calculate revenue from bucket value:
+        # revenue = bucket * 5000 dollars (from chart pixel to dollar scale)
         values = {}
         for p in points:
             label = p["label"]
