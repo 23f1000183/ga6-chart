@@ -23,13 +23,20 @@ points_data = [
     {"label":"D12","bucket":12},
 ]
 
-# Calculate revenue for each point:
-# 1 bucket unit = 5000 dollars (derived from chart scale)
+# From the chart script and axis labels:
+# y = 310 - bucket * 13
+# Axis labels: 0k at y=310, 25k at y=245, 50k at y=180, 75k at y=115, 100k at y=50
+# 65 pixels = 25k dollars, 1 bucket unit = 13 pixels
+# So 5 bucket units = 25k dollars => 1 bucket unit = 25k/5 = 5000 dollars
+# But the bucket values are integers, so revenue = bucket * 5000 dollars
+
+# However, the chart's y-axis labels show "k" (thousands), so multiply bucket by 5000 to get exact dollars.
+
 values = {}
 for p in points_data:
     label = p["label"]
     bucket = p["bucket"]
-    revenue = bucket * 5000  # dollars
+    revenue = bucket * 5000
     values[label] = revenue
 
 # Extract assignment ID from page_text.txt
