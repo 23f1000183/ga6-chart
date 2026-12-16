@@ -4,42 +4,58 @@
 import os
 import json
 import re
-
-def decode_bucket_to_revenue(bucket):
-    # From the JS code and chart axis, revenue = bucket * 5000 USD
-    return bucket * 5000
+from playwright.sync_api import sync_playwright
 
 def main():
-    capture_dir = os.environ.get("CAPTURE_DIR")
+    chart_url = os.environ.get("CHART_URL")
+    if not chart_url:
+        raise RuntimeError("CHART_URL environment variable not set")
 
-    # Read page.html
-    page_html_path = os.path.join(capture_dir, "page.html")
-    with open(page_html_path, "r", encoding="utf-8") as f:
-        html = f.read()
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
 
-    # Extract assignment ID from html text (inside <code>...</code>)
-    assignment_id_match = re.search(r'Assignment ID:\s*<code>([a-f0-9]+)</code>', html)
-    if not assignment_id_match:
-        raise RuntimeError("Assignment ID not found in page.html")
-    assignment_id = assignment_id_match.group(1)
+        # Navigate to the chart URL with redirect mode "follow" (default)
+        page.goto(chart_url, wait_until="networkidle")
 
-    # Extract the JS object with points data from the <script type="module"> block
-    points_match = re.search(r'const\s*\{type,points\}\s*=\s*(\{.*?\});', html, re.DOTALL)
-    if not points_match:
-        raise RuntimeError("Points data not found in page.html")
-    points_json_text = points_match.group(1)
+        # Extract assignment ID from page content
+        content = page.content()
+        assignment_id_match = re.search(r'Assignment ID:\s*<code>([a-f0-9]+)</code>', content)
+        if not assignment_id_match:
+            raise RuntimeError("Assignment ID not found on page")
+        assignment_id = assignment_id_match.group(1)
 
-    # Parse JSON
-    points_data = json.loads(points_json_text)
+        # Evaluate JS on page to get points data from the embedded JS variable
+        points_data = page.evaluate("""
+            () => {
+                // The page script defines const {type,points} = {...};
+                // We can find points from window or re-extract from script tag
+                // Instead, re-extract from the script tag text content:
+                const scripts = Array.from(document.querySelectorAll('script[type="module"]'));
+                for (const script of scripts) {
+                    const text = script.textContent;
+                    const m = text.match(/const\\s*\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s);
+                    if (m) {
+                        return JSON.parse(m[1]);
+                    }
+                }
+                return null;
+            }
+        """)
+        if not points_data or "points" not in points_data:
+            raise RuntimeError("Points data not found on page")
 
-    points = points_data["points"]
+        points = points_data["points"]
 
-    values = {}
-    for p in points:
-        label = p["label"]
-        bucket = p["bucket"]
-        revenue = decode_bucket_to_revenue(bucket)
-        values[label] = revenue
+        # From the JS code and chart axis, revenue = bucket * 5000 USD
+        values = {}
+        for p in points:
+            label = p["label"]
+            bucket = p["bucket"]
+            revenue = bucket * 5000
+            values[label] = revenue
+
+        browser.close()
 
     output = {
         "assignment": assignment_id,
