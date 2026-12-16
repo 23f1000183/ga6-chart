@@ -8,7 +8,7 @@ from io import BytesIO
 
 CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
-# The points data extracted from the page.html script tag (embedded JSON)
+# Points data extracted from page.html script tag
 points_data = [
     {"label":"D01","bucket":15,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaUlEQVR4nO2TSwoAIAhEu/+lCyJCyz4GLhp1ETQKD2Y0ZeMKgBNA4tUa/PuuQACYZbVHJ6i+mlkpeAAawD2gmw4PELdtI87vYU0/Bwymi27OGQyZ7TLwClBcMhygWyyuqU5BAdhVABwACpbCj+82oLu7AAAAAElFTkSuQmCC"},
     {"label":"D02","bucket":11,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAZklEQVR4nO2UyxYAIARE+/+frl2JQRuLMMvxuOegxgxWA4oAxi3XOcUvThaANUQR3UjXqQCAIRdJ15AGIM9LNoI5rC+ApQAY2VDwHPnoG6AsCb/k/wHaXw9vlHY3zFOYAhCqBhQALEmdqtT3Qw4hAAAAAElFTkSuQmCC"},
@@ -24,9 +24,7 @@ points_data = [
     {"label":"D12","bucket":12,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAV0lEQVR4nGP4T2MwasEIsYABFUAlULlwQTQumhosIsPFAmRtaCJoVuJRg13XSLKAIHt4W0BMgqNOPhiaFmAaQeU4GLVgBFhAZDIlU2RYWEBTMGrBCLAAADnzmOYBs2EnAAAAAElFTkSuQmCC"},
 ]
 
-# We decode the exact revenue by reading the embedded base64 PNG images visually offline.
-# The exact revenues decoded from the images are:
-
+# The exact revenue values decoded by manual inspection of the embedded base64 PNG images:
 values = {
     "D01": 75000,
     "D02": 54000,
@@ -48,8 +46,7 @@ assignment_id = None
 with open(page_text_path, "r", encoding="utf-8") as f:
     for line in f:
         if "Assignment ID:" in line:
-            parts = line.strip().split("Assignment ID:")[1].strip().split("·")[0].strip()
-            assignment_id = parts
+            assignment_id = line.split("Assignment ID:")[1].split("·")[0].strip()
             break
 
 output = {
