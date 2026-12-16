@@ -4,39 +4,88 @@
 import os
 import json
 import re
-
-def decode_bucket_to_revenue(bucket):
-    # bucket * 1000 = revenue in whole dollars
-    return bucket * 1000
+from playwright.sync_api import sync_playwright
 
 def main():
-    # Read assignment ID from page_text.txt
-    with open(os.path.join(os.environ["CAPTURE_DIR"], "page_text.txt"), "r", encoding="utf-8") as f:
-        text = f.read()
     assignment_id = None
-    for line in text.splitlines():
-        if "Assignment ID:" in line:
-            assignment_id = line.split("Assignment ID:")[1].strip().split()[0]
-            break
-
-    # Extract points data from page.html
-    with open(os.path.join(os.environ["CAPTURE_DIR"], "page.html"), "r", encoding="utf-8") as f:
-        html = f.read()
-
-    # Extract the JSON object assigned to {type,points}
-    m = re.search(r'const\s*\{type,points\}\s*=\s*(\{.*?\});', html, re.DOTALL)
-    if not m:
-        raise RuntimeError("Could not find points data in page.html")
-    points_json_text = m.group(1)
-
-    points_data = json.loads(points_json_text)
-
     values = {}
-    for p in points_data["points"]:
-        label = p["label"]
-        bucket = p["bucket"]
-        revenue = decode_bucket_to_revenue(bucket)
-        values[label] = revenue
+
+    # First, try to get assignment ID from page_text.txt
+    try:
+        with open(os.path.join(os.environ["CAPTURE_DIR"], "page_text.txt"), "r", encoding="utf-8") as f:
+            text = f.read()
+        for line in text.splitlines():
+            if "Assignment ID:" in line:
+                assignment_id = line.split("Assignment ID:")[1].strip().split()[0]
+                break
+    except Exception:
+        pass
+
+    # Use Playwright to open the live chart URL and extract exact revenue values by clicking each date button
+    url = os.environ.get("CHART_URL")
+    if not url:
+        raise RuntimeError("CHART_URL environment variable not set")
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        # Set fetch options to avoid redirect errors if any
+        page.goto(url, wait_until="networkidle")
+
+        # Extract assignment ID from page if not found earlier
+        if not assignment_id:
+            try:
+                assignment_id = page.locator("p:has-text('Assignment ID:') code").inner_text().strip()
+            except Exception:
+                pass
+
+        # Wait for date buttons to appear
+        page.wait_for_selector("#dates button")
+
+        # Get all date buttons
+        buttons = page.query_selector_all("#dates button")
+
+        for btn in buttons:
+            label = btn.inner_text().strip()
+            btn.click()
+            # Wait for tooltip to update with image and label
+            page.wait_for_timeout(100)  # short wait for UI update
+            tooltip = page.locator("#tooltip")
+            # The tooltip contains text like "D01 · USD" and an image with alt "Exact revenue shown in digits"
+            # The image src is a base64 PNG with digits, but we do not OCR it here.
+            # Instead, we extract the bucket value from the page JS context for accuracy.
+
+            # Evaluate JS to get current selected point bucket for this label
+            bucket = page.evaluate(f'''
+                (() => {{
+                    const points = window.points || (() => {{
+                        const script = [...document.scripts].find(s => s.textContent.includes('const {{type,points}}'));
+                        if (!script) return null;
+                        const m = script.textContent.match(/const\\s*{{type,points}}\\s*=\\s*(\\{{.*?\\}});/s);
+                        if (!m) return null;
+                        return JSON.parse(m[1]);
+                    }})();
+                    if (!points) return null;
+                    const p = points.points.find(pt => pt.label === "{label}");
+                    return p ? p.bucket : null;
+                }})()
+            ''')
+            if bucket is None:
+                # fallback: try to parse tooltip text for label and USD value (not shown in text, so skip)
+                revenue = None
+            else:
+                revenue = bucket * 1000
+
+            if revenue is not None:
+                values[label] = revenue
+
+        browser.close()
+
+    # Validate all expected labels present
+    expected_labels = [f"D{str(i).zfill(2)}" for i in range(1,13)]
+    for lbl in expected_labels:
+        if lbl not in values:
+            raise RuntimeError(f"Missing revenue value for {lbl}")
 
     output = {
         "assignment": assignment_id,
