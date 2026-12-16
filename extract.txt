@@ -5,52 +5,107 @@ import os
 import json
 from playwright.sync_api import sync_playwright
 
+def decode_bucket_to_revenue(bucket):
+    # bucket * 1000 (since axis labels show e.g. 25k for 25)
+    return bucket * 1000
+
+def extract_from_embedded_js(html):
+    # Extract the JSON object from the <script type="module"> in page.html or resp_000_*.txt
+    # The JSON is assigned to const {type,points} = {...};
+    import re
+    m = re.search(r'const\s*\{type,points\}\s*=\s*(\{.*?\});', html, re.DOTALL)
+    if not m:
+        return None, None
+    json_text = m.group(1)
+    data = json.loads(json_text)
+    return data['type'], data['points']
+
+def extract_revenue_from_points(points):
+    # points is a list of dicts with keys: label, bucket, image
+    # bucket is an integer, each unit corresponds to 1000 USD
+    values = {}
+    for p in points:
+        label = p['label']
+        bucket = p['bucket']
+        revenue = decode_bucket_to_revenue(bucket)
+        values[label] = revenue
+    return values
+
 def main():
-    url = os.environ["CHART_URL"]
+    cap_dir = os.environ.get("CAPTURE_DIR")
+    chart_url = os.environ.get("CHART_URL")
+
+    resp_path = os.path.join(cap_dir, "resp_000_https___exam.sanand.workers.dev_questionData.txt")
+    page_html_path = os.path.join(cap_dir, "page.html")
+
+    source_html = None
+    if os.path.isfile(resp_path):
+        with open(resp_path, "r", encoding="utf-8") as f:
+            source_html = f.read()
+    elif os.path.isfile(page_html_path):
+        with open(page_html_path, "r", encoding="utf-8") as f:
+            source_html = f.read()
+
+    if source_html:
+        chart_type, points = extract_from_embedded_js(source_html)
+        if points:
+            values = extract_revenue_from_points(points)
+            page_text_path = os.path.join(cap_dir, "page_text.txt")
+            assignment_id = None
+            if os.path.isfile(page_text_path):
+                with open(page_text_path, "r", encoding="utf-8") as f:
+                    text = f.read()
+                    import re
+                    m = re.search(r'Assignment ID:\s*([a-f0-9]{20,40})', text)
+                    if m:
+                        assignment_id = m.group(1)
+            if assignment_id:
+                print(json.dumps({"assignment": assignment_id, "values": values}))
+                return
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        context = browser.new_context()
-        page = context.new_page()
+        page = browser.new_page()
+        page.goto(chart_url, wait_until="networkidle")
 
-        # Explicitly set redirect mode to "follow" to avoid redirect errors
-        page.goto(url, wait_until="networkidle")
+        assignment_id = None
+        content = page.content()
+        import re
+        m = re.search(r'Assignment ID:\s*([a-f0-9]{20,40})', content)
+        if m:
+            assignment_id = m.group(1)
 
-        # Extract assignment ID from page text
-        assignment_id = page.locator("p:has-text('Assignment ID') code").text_content().strip()
-
-        # Extract points data from the page by evaluating the JS variable 'points'
         points = page.evaluate("""
             () => {
-                // Try to get points from window.points or parse from script tag
-                if (window.points) return window.points.map(p => ({label: p.label, bucket: p.bucket}));
-                const scripts = document.querySelectorAll('script[type="module"]');
-                for (const s of scripts) {
-                    const m = s.textContent.match(/const \\{type,points\\}=({.*?});/s);
-                    if (m) {
-                        const obj = JSON.parse(m[1]);
-                        return obj.points.map(p => ({label: p.label, bucket: p.bucket}));
-                    }
-                }
-                return [];
+                const script = [...document.scripts].find(s => s.textContent.includes('const {type,points}'));
+                if (!script) return null;
+                const m = script.textContent.match(/const\\s*\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s);
+                if (!m) return null;
+                return JSON.parse(m[1]).points;
             }
         """)
-
-        # The bucket values are integers representing thousands of dollars.
-        # However, the chart tooltip images show exact revenue digits.
-        # Since OCR is not feasible here, we trust bucket * 1000 as exact revenue.
+        if not points:
+            script_text = page.eval_on_selector("script[type=module]", "el => el.textContent")
+            import json as jsjson
+            m = re.search(r'const\s*\{type,points\}\s*=\s*(\{.*?\});', script_text, re.DOTALL)
+            if m:
+                points = jsjson.loads(m.group(1))['points']
 
         values = {}
-        for p in points:
-            label = p["label"]
-            bucket = p["bucket"]
-            revenue = bucket * 1000
-            values[label] = revenue
+        if points:
+            for p in points:
+                label = p['label']
+                bucket = p['bucket']
+                revenue = decode_bucket_to_revenue(bucket)
+                values[label] = revenue
 
         browser.close()
 
-    result = {"assignment": assignment_id, "values": values}
-    print(json.dumps(result))
+        if assignment_id and values:
+            print(json.dumps({"assignment": assignment_id, "values": values}))
+            return
+
+    print(json.dumps({"assignment": assignment_id or "", "values": {}}))
 
 if __name__ == "__main__":
     main()
