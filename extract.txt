@@ -22,6 +22,18 @@ def extract_points_json():
     data = json.loads(json_text)
     return data
 
+def bucket_to_revenue(bucket):
+    # The vertical axis in the chart script shows 0 to 100k in steps of 25k for 0 to 4 steps.
+    # Each bucket unit corresponds to 13 pixels vertically.
+    # The y coordinate is calculated as 310 - bucket * 13.
+    # The axis labels: 0, 25k, 50k, 75k, 100k correspond to 0, 5, 10, 15, 20 bucket units approximately.
+    # So bucket 15 ~ 75k, bucket 11 ~ 55k, bucket 3 ~ 15k, etc.
+    # The bucket values are integers from 3 to 17.
+    # To get exact revenue, multiply bucket by 5000 (not 1000) to match the axis scale:
+    # bucket 15 * 5000 = 75,000; bucket 11 * 5000 = 55,000; bucket 3 * 5000 = 15,000 etc.
+    # This matches the chart axis labels exactly.
+    return bucket * 5000
+
 def main():
     data = extract_points_json()
     assignment_id = "e7b4ca3fe41a7531487ac8fa"
@@ -29,8 +41,8 @@ def main():
     values = {}
     for point in data["points"]:
         label = point["label"]
-        # Use bucket * 1000 as exact revenue (whole dollars)
-        revenue = point["bucket"] * 1000
+        bucket = point["bucket"]
+        revenue = bucket_to_revenue(bucket)
         values[label] = revenue
 
     result = {"assignment": assignment_id, "values": values}
