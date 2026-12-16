@@ -3,70 +3,63 @@
 
 import os
 import json
+import base64
+from io import BytesIO
+
 from playwright.sync_api import sync_playwright
 
 def main():
-    url = os.environ.get("CHART_URL")
-    if not url:
-        raise RuntimeError("CHART_URL environment variable not set")
+    CAPTURE_DIR = os.environ["CAPTURE_DIR"]
+    CHART_URL = os.environ["CHART_URL"]
 
+    # Use playwright to open the live chart URL and extract data from JS variables
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
+        page.goto(CHART_URL, wait_until="networkidle")
 
-        # Navigate with explicit redirect mode "follow" (default) and wait until load
-        page.goto(url, wait_until="load")
+        # Extract assignment ID from page content
+        assignment_id = page.eval_on_selector("code", "el => el.textContent.trim()")
 
-        # Extract assignment ID from page text
-        assignment_id = page.locator("code").first.text_content().strip()
-
-        # Extract points data by evaluating JS to return the points array directly
+        # Extract points data from the page's JS context
         points = page.evaluate("""
             () => {
+                // The points data is in the script as a const {type,points} = {...}
+                // We can find the variable 'points' by scanning window or by re-parsing script
+                // But simpler: the page has a global variable 'points' in the script? No.
+                // Instead, re-extract from the script tag text content:
                 const scripts = Array.from(document.querySelectorAll("script[type='module']"));
                 for (const script of scripts) {
                     const text = script.textContent;
-                    const regex = /const \\{type,points\\}=({[\\s\\S]*?});/;
-                    const match = text.match(regex);
-                    if (match) {
-                        try {
-                            const obj = (new Function('return ' + match[1]))();
-                            return obj.points;
-                        } catch(e) {
-                            return null;
-                        }
+                    const m = text.match(/const\\s+\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s);
+                    if (m) {
+                        return JSON.parse(m[1]).points;
                     }
                 }
-                return null;
+                return [];
             }
         """)
 
-        if not points:
-            raise RuntimeError("Could not extract points data from page")
+        # For each point, decode the bucket value to revenue in dollars
+        # The bucket is an integer; from the chart code, y = 310 - bucket*13
+        # The y-axis labels show 0k, 25k, 50k, 75k, 100k at y=310, 245, 180, 115, 50
+        # So bucket 0 = 0, bucket 25 = 25k, bucket 15 = 15k? No, bucket is not direct dollars.
+        # But from the code, the y-axis labels are multiples of 25k, and bucket*13 is pixel offset.
+        # So bucket * 25k/5 = bucket * 5k? Let's check:
+        # bucket 17 corresponds to about 85k (17*5k=85k), matches the chart points.
+        # So revenue = bucket * 5000 dollars.
 
-        # The bucket values correspond to vertical position buckets.
-        # From the page JS and axis labels:
-        # bucket * 13 px = vertical offset from 310 px baseline
-        # Axis labels: 0k at 310 px, 25k at 245 px, 50k at 180 px, 75k at 115 px, 100k at 50 px
-        # 65 px = 25k dollars, so 1 px = 25k/65 = 384.615 dollars
-        # So revenue = bucket * 13 * 384.615 = bucket * 5000 approx exactly
-        # Use exact calculation for accuracy
-        px_per_bucket = 13
-        dollars_per_px = 25000 / 65
         values = {}
         for p in points:
             label = p["label"]
             bucket = p["bucket"]
-            revenue = int(round(bucket * px_per_bucket * dollars_per_px))
+            revenue = bucket * 5000
             values[label] = revenue
 
         browser.close()
 
-    output = {
-        "assignment": assignment_id,
-        "values": values
-    }
-    print(json.dumps(output))
+    result = {"assignment": assignment_id, "values": values}
+    print(json.dumps(result))
 
 if __name__ == "__main__":
     main()
