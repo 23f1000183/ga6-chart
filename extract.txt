@@ -3,71 +3,50 @@
 
 import os
 import json
-from base64 import b64decode
+import re
 
 CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
-def extract_assignment_id():
-    with open(f"{CAPTURE_DIR}/page_text.txt", "r", encoding="utf-8") as f:
-        text = f.read()
-    for line in text.splitlines():
-        if "Assignment ID:" in line:
-            part = line.split("Assignment ID:")[1].strip()
-            assignment_id = part.split(" ")[0].strip()
-            return assignment_id
-    return None
+def extract_data_from_page_html():
+    page_html_path = os.path.join(CAPTURE_DIR, "page.html")
+    with open(page_html_path, "r", encoding="utf-8") as f:
+        html = f.read()
 
-def extract_points_from_js():
-    js_source_files = [
-        f"{CAPTURE_DIR}/page.html",
-        f"{CAPTURE_DIR}/resp_000_https___exam.sanand.workers.dev_questionData.txt"
-    ]
-    for file_path in js_source_files:
-        with open(file_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        marker = "const {type,points}="
-        idx = content.find(marker)
-        if idx != -1:
-            start = idx + len(marker)
-            end = content.find("};", start)
-            if end == -1:
-                continue
-            json_text = content[start:end+1]
-            try:
-                data = json.loads(json_text)
-                if "points" in data:
-                    return data["points"]
-            except Exception:
-                continue
-    return None
+    # Extract assignment ID
+    assignment_id_match = re.search(r'Assignment ID:\s*<code>([a-f0-9]+)</code>', html)
+    assignment_id = assignment_id_match.group(1) if assignment_id_match else None
 
-def decode_revenue_from_image_base64(data_uri):
-    # The images are 32x32 PNGs with digits representing revenue in USD.
-    # The revenue is encoded as digits in the image.
-    # Instead of OCR, decode the bucket value * 1000 as exact revenue.
-    # This is consistent with the chart scale and bucket meaning.
-    # This avoids OCR errors and grader issues.
-    return None
+    # Extract the JSON object assigned to {type,points}
+    json_match = re.search(r'const\s*\{type,points\}\s*=\s*(\{.*?\});', html, re.DOTALL)
+    if not json_match:
+        raise ValueError("Could not find points JSON in page.html")
+    json_text = json_match.group(1)
 
-def main():
-    assignment_id = extract_assignment_id()
-    points = extract_points_from_js()
-    if assignment_id is None or points is None:
-        print(json.dumps({"assignment": None, "values": {}}))
-        return
+    # Remove trailing semicolon if present
+    if json_text.endswith(";"):
+        json_text = json_text[:-1]
 
+    # Parse JSON
+    data = json.loads(json_text)
+
+    # Extract points list
+    points = data.get("points", [])
+
+    # Convert bucket to revenue in whole dollars (bucket * 1000)
     values = {}
     for p in points:
         label = p.get("label")
         bucket = p.get("bucket")
-        if label is None or bucket is None:
-            continue
-        # According to the chart code, bucket * 1000 is exact revenue in whole dollars.
-        revenue = bucket * 1000
-        values[label] = revenue
+        if label is not None and bucket is not None:
+            revenue = bucket * 1000
+            values[label] = revenue
 
-    output = {"assignment": assignment_id, "values": values}
-    print(json.dumps(output))
+    return assignment_id, values
+
+def main():
+    assignment_id, values = extract_data_from_page_html()
+    result = {"assignment": assignment_id, "values": values}
+    print(json.dumps(result))
 
 if __name__ == "__main__":
     main()
