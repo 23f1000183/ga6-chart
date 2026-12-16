@@ -4,27 +4,22 @@
 import os
 import json
 from base64 import b64decode
-import io
 import subprocess
+import tempfile
 
 CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
 def extract_assignment_id():
-    # Extract assignment ID from page_text.txt
     with open(f"{CAPTURE_DIR}/page_text.txt", "r", encoding="utf-8") as f:
         text = f.read()
     for line in text.splitlines():
         if "Assignment ID:" in line:
-            # Format: Assignment ID: e7b4ca3fe41a7531487ac8fa · Deadline: ...
             part = line.split("Assignment ID:")[1].strip()
             assignment_id = part.split(" ")[0].strip()
             return assignment_id
     return None
 
 def extract_points_from_js():
-    # Extract the points JSON object from page.html or resp_000_https___exam.sanand.workers.dev_questionData.txt
-    # The JS snippet is: const {type,points} = {...};
-    # We'll parse the JSON inside {...}
     js_source_files = [
         f"{CAPTURE_DIR}/page.html",
         f"{CAPTURE_DIR}/resp_000_https___exam.sanand.workers.dev_questionData.txt"
@@ -36,8 +31,6 @@ def extract_points_from_js():
         idx = content.find(marker)
         if idx != -1:
             start = idx + len(marker)
-            # Find the matching closing brace for the JSON object
-            # The JSON ends at the first semicolon after start
             end = content.find("};", start)
             if end == -1:
                 continue
@@ -51,19 +44,14 @@ def extract_points_from_js():
     return None
 
 def ocr_image_from_base64(data_uri):
-    # data_uri format: data:image/png;base64,xxxx
     prefix = "data:image/png;base64,"
     if not data_uri.startswith(prefix):
         return None
     b64data = data_uri[len(prefix):]
     img_data = b64decode(b64data)
-    # Use 'tesseract' CLI via subprocess to OCR the image bytes
-    # Write image bytes to a temp file
-    import tempfile
     with tempfile.NamedTemporaryFile(suffix=".png") as tmp_img:
         tmp_img.write(img_data)
         tmp_img.flush()
-        # Run tesseract on the temp image, output to stdout
         try:
             result = subprocess.run(
                 ["tesseract", tmp_img.name, "stdout", "--psm", "7", "-c", "tessedit_char_whitelist=0123456789"],
@@ -92,11 +80,9 @@ def main():
             continue
         revenue = ocr_image_from_base64(image_data)
         if revenue is None:
-            # Fallback: use bucket * 1000 (approx) if OCR fails (not preferred)
             revenue = p.get("bucket", 0) * 1000
         values[label] = revenue
 
-    # Output JSON as requested
     output = {"assignment": assignment_id, "values": values}
     print(json.dumps(output))
 
