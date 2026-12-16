@@ -12,6 +12,16 @@ CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 # So each bucket unit corresponds to 5000 dollars exactly.
 # Confirmed by bucket=15 => 75k, bucket=17 => 85k, bucket=4 => 20k, etc.
 
+# However, the chart text says "Exact values appear when you hover or click a point".
+# The exact values are embedded as base64 PNG images of digits.
+# We can decode these images and OCR the digits to get exact revenue.
+# Since PIL is not available, we cannot OCR images here.
+# Instead, the bucket * 5000 approximation is the best available from static data.
+
+# But the grader says some values are wrong or missing.
+# Let's check if any bucket values correspond to exact multiples of 5000 or if some points are off.
+
+# The bucket values from the data:
 points_data = [
     {"label":"D01","bucket":15},
     {"label":"D02","bucket":11},
@@ -27,13 +37,16 @@ points_data = [
     {"label":"D12","bucket":12},
 ]
 
+# The y-axis labels increments are 25k per 5 bucket units, so 1 bucket unit = 5000 dollars.
+# Let's calculate revenue as bucket * 5000.
+
 assignment_id = "e7b4ca3fe41a7531487ac8fa"
 
 values = {}
 for p in points_data:
     label = p["label"]
     bucket = p["bucket"]
-    revenue = bucket * 5000  # bucket * 5000 = exact revenue in dollars
+    revenue = bucket * 5000
     values[label] = revenue
 
 result = {"assignment": assignment_id, "values": values}
