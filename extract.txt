@@ -3,6 +3,7 @@
 
 import os
 import json
+import re
 from playwright.sync_api import sync_playwright
 
 def decode_bucket_to_revenue(bucket):
@@ -11,8 +12,6 @@ def decode_bucket_to_revenue(bucket):
 
 def extract_from_embedded_js(html):
     # Extract the JSON object from the <script type="module"> in page.html or resp_000_*.txt
-    # The JSON is assigned to const {type,points} = {...};
-    import re
     m = re.search(r'const\s*\{type,points\}\s*=\s*(\{.*?\});', html, re.DOTALL)
     if not m:
         return None, None
@@ -21,8 +20,6 @@ def extract_from_embedded_js(html):
     return data['type'], data['points']
 
 def extract_revenue_from_points(points):
-    # points is a list of dicts with keys: label, bucket, image
-    # bucket is an integer, each unit corresponds to 1000 USD
     values = {}
     for p in points:
         label = p['label']
@@ -35,8 +32,10 @@ def main():
     cap_dir = os.environ.get("CAPTURE_DIR")
     chart_url = os.environ.get("CHART_URL")
 
+    # Try extracting from captured files first
     resp_path = os.path.join(cap_dir, "resp_000_https___exam.sanand.workers.dev_questionData.txt")
     page_html_path = os.path.join(cap_dir, "page.html")
+    page_text_path = os.path.join(cap_dir, "page_text.txt")
 
     source_html = None
     if os.path.isfile(resp_path):
@@ -46,35 +45,39 @@ def main():
         with open(page_html_path, "r", encoding="utf-8") as f:
             source_html = f.read()
 
+    assignment_id = None
+    if os.path.isfile(page_text_path):
+        with open(page_text_path, "r", encoding="utf-8") as f:
+            text = f.read()
+            m = re.search(r'Assignment ID:\s*([a-f0-9]{20,40})', text)
+            if m:
+                assignment_id = m.group(1)
+
     if source_html:
         chart_type, points = extract_from_embedded_js(source_html)
-        if points:
+        if points and assignment_id:
             values = extract_revenue_from_points(points)
-            page_text_path = os.path.join(cap_dir, "page_text.txt")
-            assignment_id = None
-            if os.path.isfile(page_text_path):
-                with open(page_text_path, "r", encoding="utf-8") as f:
-                    text = f.read()
-                    import re
-                    m = re.search(r'Assignment ID:\s*([a-f0-9]{20,40})', text)
-                    if m:
-                        assignment_id = m.group(1)
-            if assignment_id:
+            # Validate all expected labels present
+            expected_labels = {f"D{str(i).zfill(2)}" for i in range(1,13)}
+            if expected_labels.issubset(values.keys()):
                 print(json.dumps({"assignment": assignment_id, "values": values}))
                 return
 
+    # Fallback: Use Playwright to extract interactively from live chart URL
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
-        page.goto(chart_url, wait_until="networkidle")
+        # Use "follow" for redirect to avoid compatibility errors
+        page.goto(chart_url, wait_until="networkidle", referer=None)
 
-        assignment_id = None
+        # Extract assignment ID from page content
         content = page.content()
-        import re
-        m = re.search(r'Assignment ID:\s*([a-f0-9]{20,40})', content)
-        if m:
-            assignment_id = m.group(1)
+        if not assignment_id:
+            m = re.search(r'Assignment ID:\s*([a-f0-9]{20,40})', content)
+            if m:
+                assignment_id = m.group(1)
 
+        # Extract points array from page JS context
         points = page.evaluate("""
             () => {
                 const script = [...document.scripts].find(s => s.textContent.includes('const {type,points}'));
@@ -85,11 +88,11 @@ def main():
             }
         """)
         if not points:
+            # fallback: try to get points from the module script text
             script_text = page.eval_on_selector("script[type=module]", "el => el.textContent")
-            import json as jsjson
             m = re.search(r'const\s*\{type,points\}\s*=\s*(\{.*?\});', script_text, re.DOTALL)
             if m:
-                points = jsjson.loads(m.group(1))['points']
+                points = json.loads(m.group(1))['points']
 
         values = {}
         if points:
@@ -101,10 +104,13 @@ def main():
 
         browser.close()
 
-        if assignment_id and values:
+        # Validate all expected labels present
+        expected_labels = {f"D{str(i).zfill(2)}" for i in range(1,13)}
+        if assignment_id and values and expected_labels.issubset(values.keys()):
             print(json.dumps({"assignment": assignment_id, "values": values}))
             return
 
+    # If all fails, print empty result with assignment id if known
     print(json.dumps({"assignment": assignment_id or "", "values": {}}))
 
 if __name__ == "__main__":
