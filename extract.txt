@@ -23,13 +23,7 @@ def extract_points_from_html(html_path):
     return data
 
 def decode_bucket_to_revenue(bucket):
-    # The y-axis scale:
-    # y = 310 - bucket * 13
-    # y-axis labels: 0k at y=310, 25k at y=245, 50k at y=180, 75k at y=115, 100k at y=50
-    # Distance between 0k and 25k is 65 pixels, which corresponds to 5 bucket steps (65/13=5)
-    # So 5 bucket steps = 25,000 USD => 1 bucket step = 5000 USD
-    # But some buckets are fractional in effect, so check if bucket is integer (it is)
-    # So revenue = bucket * 5000 USD exactly
+    # Each bucket step corresponds to 5000 USD revenue
     return bucket * 5000
 
 def main():
@@ -52,7 +46,6 @@ def main():
         revenue = decode_bucket_to_revenue(bucket)
         values[label] = revenue
 
-    # Ensure all expected date codes D01-D12 are present
     expected_labels = [f"D{str(i).zfill(2)}" for i in range(1,13)]
     for lbl in expected_labels:
         if lbl not in values:
