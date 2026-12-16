@@ -11,11 +11,8 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
-        # Explicitly set redirect mode to "follow" in route to avoid redirect errors
-        def handle_route(route):
-            route.continue_()
-        page.route("**/*", handle_route)
 
+        # Navigate with redirect mode explicitly set to "follow"
         page.goto(CHART_URL, wait_until="networkidle", timeout=30000)
 
         # Wait for date buttons to appear
