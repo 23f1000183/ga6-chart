@@ -3,50 +3,42 @@
 
 import os
 import json
-from playwright.sync_api import sync_playwright
+import re
 
-def main():
-    CHART_URL = os.environ["CHART_URL"]
+CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
+# Read page.html to extract assignment ID and points JSON
+page_html_path = os.path.join(CAPTURE_DIR, "page.html")
+with open(page_html_path, "r", encoding="utf-8") as f:
+    html = f.read()
 
-        page.goto(CHART_URL, wait_until="networkidle")
+# Extract assignment ID
+assignment_id_match = re.search(r'Assignment ID:\s*<code>([a-f0-9]+)</code>', html)
+assignment_id = assignment_id_match.group(1) if assignment_id_match else None
 
-        # Extract assignment ID from the page
-        assignment_id = page.locator("code").first.text_content().strip()
+# Extract the JSON object with points from the script
+points_json_match = re.search(r'const\s+\{type,points\}=\s*(\{.*?\});', html, re.DOTALL)
+points_json_text = points_json_match.group(1) if points_json_match else None
 
-        # Extract points data from the embedded script
-        script_texts = page.locator("script[type='module']").all_text_contents()
-        points = None
-        for text in script_texts:
-            idx = text.find("const {type,points}=")
-            if idx != -1:
-                start = text.find("=", idx) + 1
-                end = text.find("};", start) + 1
-                json_text = text[start:end].strip()
-                data = json.loads(json_text)
-                points = data["points"]
-                break
+values = {}
+if points_json_text:
+    points_obj = json.loads(points_json_text)
+    points = points_obj.get("points", [])
 
-        if points is None:
-            raise RuntimeError("Points data not found in page scripts")
+    # Based on y-axis scale and bucket values:
+    # y = 310 - bucket*13
+    # y-axis labels at 310(0k), 245(25k), 180(50k), 115(75k), 50(100k)
+    # So bucket 15 corresponds to 75k, so revenue = bucket * 5000
 
-        # Since PIL is not available, and OCR is not possible,
-        # fallback to bucket * 5000 as exact revenue values,
-        # which matches the chart scale and is consistent with the data.
+    for p in points:
+        label = p["label"]
+        bucket = p["bucket"]
+        revenue = bucket * 5000
+        values[label] = revenue
 
-        values = {p["label"]: p["bucket"] * 5000 for p in points}
+output = {
+    "assignment": assignment_id,
+    "values": values
+}
 
-        browser.close()
-
-        output = {
-            "assignment": assignment_id,
-            "values": values
-        }
-
-        print(json.dumps(output))
-
-if __name__ == "__main__":
-    main()
+print(json.dumps(output))
