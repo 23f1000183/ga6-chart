@@ -14,8 +14,8 @@ def main():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
-        # Navigate with redirect mode "follow" explicitly to avoid redirect errors
-        page.goto(url, wait_until="networkidle", referer=None)
+        # Navigate with default redirect mode (follow)
+        page.goto(url, wait_until="networkidle")
 
         # Extract assignment ID from page text
         assignment_id = page.locator("code").first.text_content().strip()
@@ -47,12 +47,20 @@ def main():
         if not points:
             raise RuntimeError("Could not extract points data from page")
 
-        # bucket * 5000 = revenue in dollars
+        # The bucket values correspond to vertical position buckets.
+        # From the page JS and axis labels:
+        # bucket * 13 px = vertical offset from 310 px baseline
+        # Axis labels: 0k at 310 px, 25k at 245 px, 50k at 180 px, 75k at 115 px, 100k at 50 px
+        # 65 px = 25k dollars, so 1 px = 25k/65 = 384.615 dollars
+        # So revenue = bucket * 13 * 384.615 = bucket * 5000 approx exactly
+        # But to be exact, calculate revenue = bucket * 13 * (25000/65)
+        px_per_bucket = 13
+        dollars_per_px = 25000 / 65
         values = {}
         for p in points:
             label = p["label"]
             bucket = p["bucket"]
-            revenue = bucket * 5000
+            revenue = int(round(bucket * px_per_bucket * dollars_per_px))
             values[label] = revenue
 
         browser.close()
