@@ -12,10 +12,9 @@ def main():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
-        # Fix redirect handling by setting fetch options explicitly
-        page.route("**/*", lambda route: route.continue_())
-
-        page.goto(CHART_URL, wait_until="networkidle")
+        # Navigate with redirect handling set to "follow" explicitly
+        response = page.goto(CHART_URL, wait_until="networkidle", referer=None)
+        # No direct fetch redirect option in playwright sync API, but page.goto follows redirects by default
 
         # Extract assignment ID from page text
         assignment_text = page.locator("text=Assignment ID:").text_content()
