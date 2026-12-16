@@ -3,36 +3,9 @@
 
 import os
 import json
+from base64 import b64decode
 
 CAPTURE_DIR = os.environ["CAPTURE_DIR"]
-
-# The embedded points data from the page script:
-points_data = [
-    {"label":"D01","bucket":15},
-    {"label":"D02","bucket":11},
-    {"label":"D03","bucket":3},
-    {"label":"D04","bucket":7},
-    {"label":"D05","bucket":6},
-    {"label":"D06","bucket":13},
-    {"label":"D07","bucket":17},
-    {"label":"D08","bucket":5},
-    {"label":"D09","bucket":17},
-    {"label":"D10","bucket":16},
-    {"label":"D11","bucket":4},
-    {"label":"D12","bucket":12},
-]
-
-# The chart y-axis labels are:
-# 0k at y=310
-# 25k at y=245 (310 - 65)
-# 50k at y=180 (310 - 130)
-# 75k at y=115 (310 - 195)
-# 100k at y=50 (310 - 260)
-# Each bucket unit corresponds to 13 pixels vertically.
-# So bucket 20 corresponds to 100k dollars.
-# Therefore, 1 bucket unit = 100000 / 20 = 5000 dollars.
-
-# But the chart points have bucket values up to 17, so max revenue ~ 85k.
 
 # Extract assignment ID from page_text.txt
 with open(os.path.join(CAPTURE_DIR, "page_text.txt"), "r", encoding="utf-8") as f:
@@ -43,7 +16,31 @@ for line in text.splitlines():
         assignment_id = line.split("Assignment ID:")[1].strip().split()[0]
         break
 
-# Calculate revenue as bucket * 5000 dollars
+# The points data is embedded in the page.html and resp_000_https___exam.sanand.workers.dev_questionData.txt
+# Extracted from the <script type="module"> JSON object in page.html and resp_000...txt:
+points_data = [
+    {"label":"D01","bucket":15,"image":"iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaUlEQVR4nO2TSwoAIAhEu/+lCyJCyz4GLhp1ETQKD2Y0ZeMKgBNA4tUa/PuuQACYZbVHJ6i+mlkpeAAawD2gmw4PELdtI87vYU0/Bwymi27OGQyZ7TLwClBcMhygWyyuqU5BAdhVABwACpbCj+82oLu7AAAAAElFTkSuQmCC"},
+    {"label":"D02","bucket":11,"image":"iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAZklEQVR4nO2UyxYAIARE+/+frl2JQRuLMMvxuOegxgxWA4oAxi3XOcUvThaANUQR3UjXqQCAIRdJ15AGIM9LNoI5rC+ApQAY2VDwHPnoG6AsCb/k/wHaXw9vlHY3zFOYAhCqBhQALEmdqtT3Qw4hAAAAAElFTkSuQmCC"},
+    {"label":"D03","bucket":3,"image":"iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAZ0lEQVR4nO2VwQoAIAhD/f+friCIUEk7eNC5U6zygROkEawGQAGIFNhtrvPWn1MFwFxpsipOpxKAXat/HmkBAtTWe5wzpggA+dTJ82aQHPAOxqxeEiDbLeeVpaLmZOyDzIA4NQAAMAFyE/KM6ocl7AAAAABJRU5ErkJggg=="},
+    {"label":"D04","bucket":7,"image":"iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaElEQVR4nGP4T2MwasEIsYABCaBLo4rgV4BsDlx8eFiAXwMuLlYFaKYNbwsgDFLjYBhbgJ62MBikJtPhZwGaBmSl+EMZa7ijOHGYWkBeYTeMLSCyPsAaJWiJG3syHfoW0BSMWjACLAAALc0EifIVuLIAAAAASUVORK5CYII="},
+    {"label":"D05","bucket":6,"image":"iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAX0lEQVR4nO2UMQ4AIAgD+f+ndRKjgODAUuhmMb1EG2gkqwF1ALS0B57DRzalAwO4UoLO8dC2gwGQgy/AmwcGUEspexlPBwPIq+4fhPqKArDSG8DLLlJK1SkCSFUDCgAmDCHplUODbDgAAAAASUVORK5CYII="},
+    {"label":"D06","bucket":13,"image":"iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAZElEQVR4nO2VUQoAIAhDu/+l66sQZwShYap/jeWLJti6cRUgD6DNYseloEdUlh4MgA50s76iQqkFoAoLTz8DH4CLoaS9EBkPIA7cMQOE4VuTA3a31DJwA6Df9+fCeQGwqwIkAAwYj34BPGtZhgAAAABJRU5ErkJggg=="},
+    {"label":"D07","bucket":17,"image":"iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaklEQVR4nO2VSwoAIAhEu/+laxF9/GAWuEh11QjTi5yoVONKQBxAGYXk7CwD7FCJXD4AQIs7YjORdB0K0BfyDLwC+HiR4GpiygzDBUAzg8kTosmfIAzgTboB7Fd89R8IrsNL/hBgVwkIAGga5eCeNhlpSgAAAABJRU5ErkJggg=="},
+    {"label":"D08","bucket":5,"image":"iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAY0lEQVR4nGP4T2MwasHIsYABBhASqCJwLlwQjYvTnGFhAZoKgiKYAJeuYWMBplL8mkeyBbhMJyFRYigbThbgMZ3IeMLusuFiAfGmj0wLkNMWRIKY0p+0+mCIW0BTMGrBCLAAAF/GqtTo3QD8AAAAAElFTkSuQmCC"},
+    {"label":"D09","bucket":17,"image":"iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaElEQVR4nO2UQRIAEAwD/f/TnBhWZVxcor0J6c5UKPVxJeAfQOnF7UnZz0AZy0W0AMADf6gLFxRjALpg0OKq2NACEAZO8ES7YGkBCCOIN6kjq/JqCjilVojegHnownD1+/sC3lUCPgA0gg+zy9idSWYAAAAASUVORK5CYII="},
+    {"label":"D10","bucket":16,"image":"iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAbUlEQVR4nO2UwRoAEAiDvf9Lc0K05eSy6ia13zfR+ucoQB5Am7E3zsxa2pq1xbpkAFcFzMSKMK8NYHJ3szuNKgCO13MEofWgSwLA7gCaa623wbqEAUwdSMRTLgGwhvrf3zsePGxfJgP4FwVIABgev7zCHtnGDQAAAABJRU5ErkJggg=="},
+    {"label":"D11","bucket":4,"image":"iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaUlEQVR4nO2VzQoAIAiDe/+XrlNgzkQID0136mfsg5g0ZrIaUAcwto472KJH2dDDAVAOab2lqETHwwGQCobKRSlAsKZ+rj0HFAB/RPFc8hTywLMAzCwfcGstJQBf0y7cy3/wOSBVDSgAWN0S16d+t+DpAAAAAElFTkSuQmCC"},
+    {"label":"D12","bucket":12,"image":"iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAV0lEQVR4nGP4T2MwasEIsYABFUAlULlwQTQumhosIsPFAmRtaCJoVuJRg13XSLKAIHt4W0BMgqNOPhiaFmAaQeU4GLVgBFhAZDIlU2RYWEBTMGrBCLAAADnzmOYBs2EnAAAAAElFTkSuQmCC"},
+]
+
+# The bucket values correspond to vertical position on chart:
+# y = 310 - bucket * 13
+# The y-axis labels are 0k at y=310, 25k at y=245, 50k at y=180, 75k at y=115, 100k at y=50
+# So bucket 0 = 0, bucket 5 = 25k, bucket 10 = 50k, bucket 15 = 75k, bucket 20 = 100k
+# Each bucket unit corresponds to 5000 dollars.
+
+# Calculate revenue = bucket * 5000 dollars
+
 values = {}
 for p in points_data:
     label = p["label"]
