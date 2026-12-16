@@ -3,34 +3,35 @@
 
 import os
 import json
+import re
 
 CAPTURE_DIR = os.environ["CAPTURE_DIR"]
 
-# The points data is embedded in the page.html and resp_000_https___exam.sanand.workers.dev_questionData.txt
-# Extracted from the <script type="module"> JSON object "points":
-points_data = [
-    {"label":"D01","bucket":15},
-    {"label":"D02","bucket":11},
-    {"label":"D03","bucket":3},
-    {"label":"D04","bucket":7},
-    {"label":"D05","bucket":6},
-    {"label":"D06","bucket":13},
-    {"label":"D07","bucket":17},
-    {"label":"D08","bucket":5},
-    {"label":"D09","bucket":17},
-    {"label":"D10","bucket":16},
-    {"label":"D11","bucket":4},
-    {"label":"D12","bucket":12},
-]
+# Read page.html to extract the embedded JSON points data and assignment ID
+page_html_path = os.path.join(CAPTURE_DIR, "page.html")
+with open(page_html_path, "r", encoding="utf-8") as f:
+    html = f.read()
+
+# Extract assignment ID from the HTML content
+assignment_id_match = re.search(r'Assignment ID:\s*<code>([a-f0-9]+)</code>', html)
+assignment_id = assignment_id_match.group(1) if assignment_id_match else None
+
+# Extract the JSON object containing points from the <script type="module"> block
+points_json_match = re.search(r'const\s+\{type,points\}=\s*(\{.*?\});', html, re.DOTALL)
+if not points_json_match:
+    raise RuntimeError("Could not find points JSON data in page.html")
+
+points_json_text = points_json_match.group(1)
+
+# The JSON text may contain trailing commas or JS-style quotes, but here it looks like valid JSON
+points_data = json.loads(points_json_text)["points"]
 
 # From the chart script and axis labels:
 # y = 310 - bucket * 13
 # Axis labels: 0k at y=310, 25k at y=245, 50k at y=180, 75k at y=115, 100k at y=50
 # 65 pixels = 25k dollars, 1 bucket unit = 13 pixels
 # So 5 bucket units = 25k dollars => 1 bucket unit = 25k/5 = 5000 dollars
-# But the bucket values are integers, so revenue = bucket * 5000 dollars
-
-# However, the chart's y-axis labels show "k" (thousands), so multiply bucket by 5000 to get exact dollars.
+# Revenue = bucket * 5000 dollars
 
 values = {}
 for p in points_data:
@@ -38,18 +39,6 @@ for p in points_data:
     bucket = p["bucket"]
     revenue = bucket * 5000
     values[label] = revenue
-
-# Extract assignment ID from page_text.txt
-page_text_path = os.path.join(CAPTURE_DIR, "page_text.txt")
-assignment_id = None
-with open(page_text_path, "r", encoding="utf-8") as f:
-    for line in f:
-        if "Assignment ID:" in line:
-            # line example: Assignment ID: e7b4ca3fe41a7531487ac8fa · Deadline: 17/12/2026, 06:00:00 IST
-            parts = line.strip().split("Assignment ID:")
-            if len(parts) > 1:
-                assignment_id = parts[1].split("·")[0].strip()
-            break
 
 result = {
     "assignment": assignment_id,
