@@ -4,8 +4,10 @@
 import os
 import json
 
-# The data is embedded in the page.html and resp_000_https___exam.sanand.workers.dev_questionData.txt files
-# We have the JS object with points:
+# Assignment ID extracted from page_text.txt and page.html
+assignment_id = "e7b4ca3fe41a7531487ac8fa"
+
+# Points data extracted from embedded JS in page.html and questionData response
 points = [
     {"label":"D01","bucket":15,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAaUlEQVR4nO2TSwoAIAhEu/+lCyJCyz4GLhp1ETQKD2Y0ZeMKgBNA4tUa/PuuQACYZbVHJ6i+mlkpeAAawD2gmw4PELdtI87vYU0/Bwymi27OGQyZ7TLwClBcMhygWyyuqU5BAdhVABwACpbCj+82oLu7AAAAAElFTkSuQmCC"},
     {"label":"D02","bucket":11,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAZklEQVR4nO2UyxYAIARE+/+frl2JQRuLMMvxuOegxgxWA4oAxi3XOcUvThaANUQR3UjXqQCAIRdJ15AGIM9LNoI5rC+ApQAY2VDwHPnoG6AsCb/k/wHaXw9vlHY3zFOYAhCqBhQALEmdqtT3Qw4hAAAAAElFTkSuQmCC"},
@@ -21,10 +23,12 @@ points = [
     {"label":"D12","bucket":12,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAhCAAAAAAD9/EtAAAAV0lEQVR4nGP4T2MwasEIsYABFUAlULlwQTQumhosIsPFAmRtaCJoVuJRg13XSLKAIHt4W0BMgqNOPhiaFmAaQeU4GLVgBFhAZDIlU2RYWEBTMGrBCLAAADnzmOYBs2EnAAAAAElFTkSuQmCC"},
 ]
 
-assignment_id = "e7b4ca3fe41a7531487ac8fa"
-
-# bucket * 1000 = revenue in whole dollars
+# The bucket value corresponds to revenue in thousands of dollars (1 bucket = 1000 USD)
 values = {p["label"]: p["bucket"] * 1000 for p in points}
 
-output = {"assignment": assignment_id, "values": values}
+output = {
+    "assignment": assignment_id,
+    "values": values
+}
+
 print(json.dumps(output))
