@@ -3,32 +3,61 @@
 
 import os
 import json
+from playwright.sync_api import sync_playwright
 
-# The embedded JS data contains points with "bucket" values representing vertical positions.
-# The chart y-axis labels show 0k, 25k, 50k, 75k, 100k at vertical positions 310, 245, 180, 115, 50 respectively.
-# Each 25k corresponds to 65 pixels, so 1 pixel = 25000/65 ≈ 384.615 dollars.
-# The bucket value corresponds to vertical position in pixels from bottom: y = 310 - bucket * 13.
-# So revenue = (310 - y) * 384.615 = bucket * 13 * 384.615 = bucket * 5000 dollars exactly.
-# We use bucket * 5000 as exact revenue.
+def main():
+    chart_url = os.environ.get("CHART_URL")
+    if not chart_url:
+        raise RuntimeError("CHART_URL environment variable not set")
 
-assignment_id = "e7b4ca3fe41a7531487ac8fa"
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(chart_url, wait_until="networkidle")
 
-points = [
-    {"label":"D01","bucket":15},
-    {"label":"D02","bucket":11},
-    {"label":"D03","bucket":3},
-    {"label":"D04","bucket":7},
-    {"label":"D05","bucket":6},
-    {"label":"D06","bucket":13},
-    {"label":"D07","bucket":17},
-    {"label":"D08","bucket":5},
-    {"label":"D09","bucket":17},
-    {"label":"D10","bucket":16},
-    {"label":"D11","bucket":4},
-    {"label":"D12","bucket":12},
-]
+        # The points data is embedded in a JS variable inside a <script type="module"> tag.
+        # We can extract it by evaluating the script content or by querying the script tag and parsing.
 
-values = {p["label"]: p["bucket"] * 5000 for p in points}
+        # Try to get points data by evaluating JS that returns the points variable.
+        # The page script defines: const {type,points} = {...};
+        # But points may not be global, so we extract from the script tag text.
 
-result = {"assignment": assignment_id, "values": values}
-print(json.dumps(result))
+        script_content = page.locator("script[type='module']").all_text_contents()
+        points = None
+        for script_text in script_content:
+            if "const {type,points}=" in script_text:
+                # Extract JSON object after 'const {type,points}=' and before ';'
+                start = script_text.find("const {type,points}=") + len("const {type,points}=")
+                end = script_text.find("};", start) + 1
+                json_text = script_text[start:end]
+                try:
+                    obj = json.loads(json_text)
+                    points = obj.get("points")
+                    break
+                except Exception:
+                    # Sometimes JSON is not strict, try to fix single quotes or trailing commas if needed
+                    pass
+
+        if not points:
+            # Fallback: try to evaluate window.points (may not exist)
+            points = page.evaluate("() => window.points").json_value() if page.evaluate("() => window.points") else None
+
+        if not points:
+            raise RuntimeError("Points data not found on page")
+
+        # Extract assignment ID from page text
+        assignment_id = page.locator("p:has-text('Assignment ID') code").text_content().strip()
+
+        values = {}
+        for p in points:
+            label = p.get("label")
+            revenue = p.get("bucket", 0) * 5000  # bucket * 5000 dollars as per chart scale
+            values[label] = revenue
+
+        browser.close()
+
+    result = {"assignment": assignment_id, "values": values}
+    print(json.dumps(result))
+
+if __name__ == "__main__":
+    main()
