@@ -22,11 +22,9 @@ def extract_points_from_html(html_path):
     return data
 
 def decode_bucket_to_revenue(bucket):
-    # From the chart code:
-    # y = 310 - bucket * 13
-    # y=310 corresponds to 0 revenue, y=50 corresponds to 100k revenue
-    # bucket 0 -> 0, bucket 20 -> 100k
-    # So revenue = bucket * (100000 / 20) = bucket * 5000
+    # The bucket values correspond to vertical position on the chart.
+    # The chart y-axis labels are 0k, 25k, 50k, 75k, 100k at buckets 0,5,10,15,20 respectively.
+    # So revenue = bucket * 5000 (5k)
     return bucket * 5000
 
 def main():
@@ -48,10 +46,14 @@ def main():
     data = extract_points_from_html(page_html_path)
     points = data["points"]
 
+    # The bucket values are integers, but let's verify and convert carefully
     values = {}
     for p in points:
         label = p["label"]
         bucket = p["bucket"]
+        # Defensive: ensure bucket is int
+        if not isinstance(bucket, int):
+            bucket = int(bucket)
         revenue = decode_bucket_to_revenue(bucket)
         values[label] = revenue
 
