@@ -12,7 +12,14 @@ def main():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
 
-        # Navigate with redirect mode set to "follow" to avoid redirect errors
+        # Intercept requests to ensure redirect mode is 'follow'
+        def handle_route(route, request):
+            headers = request.headers.copy()
+            # Continue request normally; Playwright follows redirects by default
+            route.continue_()
+
+        page.route("**/*", handle_route)
+
         page.goto(chart_url, wait_until="networkidle")
 
         # Extract assignment ID from page content
@@ -21,8 +28,6 @@ def main():
         # Extract points data from the page's JS context by evaluating the embedded variable
         points = page.evaluate("""
             (() => {
-                // The page script defines: const {type,points} = {...};
-                // We find the script tag with this definition and parse points
                 const scripts = Array.from(document.querySelectorAll('script[type="module"]'));
                 for (const script of scripts) {
                     const text = script.textContent;
@@ -30,9 +35,7 @@ def main():
                     if (match) {
                         try {
                             return JSON.parse(match[1]).points;
-                        } catch {
-                            // ignore parse errors
-                        }
+                        } catch {}
                     }
                 }
                 return null;
@@ -42,8 +45,7 @@ def main():
         if not points:
             raise RuntimeError("Could not extract points data from page.")
 
-        # The bucket values correspond to revenue buckets.
-        # From the JS code and axis labels, bucket * 5000 = revenue in USD.
+        # bucket * 5000 = revenue USD (from chart scale)
         values = {}
         for p in points:
             label = p["label"]
