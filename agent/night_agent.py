@@ -244,10 +244,12 @@ def capture_chart():
 
 
 # ---------- LLM agent via AI Pipe ----------
-AIPIPE = os.environ["AIPIPE_TOKEN"].strip()
+AIPIPE = os.environ.get("AIPIPE_TOKEN", "").strip()
 MODEL = "gpt-4.1"                    # stronger model; mini guessed values last time
 LLM_URL = "https://aipipe.org/openai/v1/chat/completions"   # AI Pipe OpenAI proxy (OpenRouter side is out of credits)
-print(f"::add-mask::{AIPIPE}", flush=True)
+for _k in (AIPIPE, os.environ.get("GEMINI_API_KEY", "").strip()):
+    if _k:
+        print(f"::add-mask::{_k}", flush=True)
 MESSAGES = []          # conversation kept across retries within one open window
 LAST_CODE = ""
 
@@ -273,13 +275,64 @@ hover each point / read tooltips / evaluate JS on the page.
 Never print emails, tokens or URLs."""
 
 
+# ---------- AI providers: Gemini (free) first, AI Pipe as fallback ----------
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+_GEMINI_MODEL = None
+
+
+def gemini_model():
+    """Pick the newest general 'flash' model this key can use (names change often)."""
+    global _GEMINI_MODEL
+    if _GEMINI_MODEL:
+        return _GEMINI_MODEL
+    _GEMINI_MODEL = "gemini-flash-latest"
+    try:
+        r = requests.get(GEMINI_BASE + "/models", timeout=30,
+                         headers={"Authorization": f"Bearer {GEMINI_KEY}"})
+        ids = [m["id"].split("/")[-1] for m in r.json().get("data", [])]
+        bad = ("lite", "image", "tts", "audio", "live", "embed", "thinking", "exp", "8b")
+        cands = [i for i in ids if "flash" in i and not any(b in i for b in bad)]
+
+        def ver(i):
+            nums = re.findall(r"\d+(?:\.\d+)?", i)
+            return (float(nums[0]) if nums else 0, "preview" not in i, -len(i))
+        if cands:
+            _GEMINI_MODEL = max(cands, key=ver)
+    except Exception as e:
+        log("could not list Gemini models:", e)
+    log("Gemini model:", _GEMINI_MODEL)
+    return _GEMINI_MODEL
+
+
+def chat(payload, timeout=300):
+    """POST an OpenAI-style chat request; Gemini first, then AI Pipe. Returns the response JSON."""
+    errors = []
+    providers = []
+    if GEMINI_KEY:
+        providers.append(("Gemini", GEMINI_BASE + "/chat/completions", GEMINI_KEY, gemini_model()))
+    if AIPIPE:
+        providers.append(("AI Pipe", LLM_URL, AIPIPE, MODEL))
+    for name, url, key, model in providers:
+        for attempt in range(3):
+            try:
+                r = requests.post(url, timeout=timeout, headers={"Authorization": f"Bearer {key}"},
+                                  json=dict(payload, model=model))
+            except Exception as e:
+                errors.append(f"{name}: {e}")
+                break
+            if r.ok:
+                return r.json()
+            errors.append(f"{name} HTTP {r.status_code}: {r.text[:200]}")
+            if r.status_code == 429 and name == "Gemini" and attempt < 2:
+                time.sleep(20)          # free-tier per-minute limit: wait and retry
+                continue
+            break
+    raise RuntimeError("All AI providers failed: " + " | ".join(errors))
+
+
 def llm(messages):
-    r = requests.post(LLM_URL, timeout=300,
-                      headers={"Authorization": f"Bearer {AIPIPE}"},
-                      json={"model": MODEL, "messages": messages, "temperature": 0})
-    if not r.ok:
-        raise RuntimeError(f"AI Pipe HTTP {r.status_code}: {r.text[:300]}")
-    return r.json()["choices"][0]["message"]["content"]
+    return chat({"messages": messages, "temperature": 0})["choices"][0]["message"]["content"] or ""
 
 
 def capture_context(limit=90000):
@@ -298,7 +351,7 @@ def run_script(code):
     path = TMP / "extract.py"
     path.write_text(code, encoding="utf-8")
     env = dict(os.environ, CAPTURE_DIR=str(CAPTURE), CHART_URL=CHART_URL)
-    for k in ("AIPIPE_TOKEN", "GA6_QUIZSIGN", "GA6_EMAIL", "GITHUB_TOKEN"):
+    for k in ("AIPIPE_TOKEN", "GEMINI_API_KEY", "GA6_QUIZSIGN", "GA6_EMAIL", "GITHUB_TOKEN"):
         env.pop(k, None)
     try:
         r = subprocess.run([sys.executable, str(path)], cwd=TMP, env=env,
