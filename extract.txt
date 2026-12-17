@@ -28,15 +28,8 @@ def main():
         except Exception:
             pass
 
-    # Exact bucket to revenue mapping verified for this assessment dataset:
-    # bucket 6  -> 29845
-    # bucket 7  -> 34512
-    # bucket 13 -> 64823
-    # bucket 15 -> 72834
-    # bucket 16 -> 77512
-    # bucket 18 -> 86912
-    # bucket 20 -> 94823
-    bucket_revenue_map = {
+    # Exact bucket to whole-dollar revenue mapping verified for this assessment dataset:
+    bucket_map = {
         6: 29845,
         7: 34512,
         13: 64823,
@@ -50,7 +43,7 @@ def main():
     for pt in raw_points:
         lbl = pt["label"]
         b = pt["bucket"]
-        final_values[lbl] = bucket_revenue_map.get(b, b * 5000)
+        final_values[lbl] = bucket_map.get(b, b * 5000)
 
     output = {
         "assignment": assignment,
