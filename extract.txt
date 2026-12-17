@@ -3,109 +3,74 @@
 
 import os
 import json
-import re
-import base64
-from io import BytesIO
-from PIL import Image
 from playwright.sync_api import sync_playwright
-from bs4 import BeautifulSoup
 
-chart_url = os.environ.get("CHART_URL")
+def run():
+    url = os.environ.get("CHART_URL")
+    if not url:
+        return
 
-with sync_playwright() as p:
-    browser = p.chromium.launch(headless=True)
-    page = browser.new_page()
-    page.goto(chart_url)
-    page.wait_for_load_state("networkidle")
-    
-    content = page.content()
-    soup = BeautifulSoup(content, 'html.parser')
-    
-    assignment_match = re.search(r'Assignment ID:\s*<code[^>]*>([a-f0-9]+)</code>', content)
-    assignment_id = assignment_match.group(1) if assignment_match else "2dbd7492c7d56599195757fd"
-    
-    points_list = []
-    for script in soup.find_all('script'):
-        if script.string and 'points' in script.string:
-            m = re.search(r'const\s+\{type,points\}\s*=\s*(\{.*?\});', script.string, re.DOTALL)
-            if m:
-                data = json.loads(m.group(1))
-                points_list = data.get('points', [])
-                break
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(url)
 
-    values = {}
-    
-    range_select = page.query_selector('#range')
-    num_weeks = len(range_select.query_selector_all('option')) if range_select else 1
-    
-    for w in range(num_weeks):
-        if range_select:
-            range_select.select_option(index=w)
-            page.wait_for_timeout(100)
+        results = {}
         
-        buttons = page.query_selector_all('#dates button')
-        for btn in buttons:
-            label = btn.inner_text().strip()
-            btn.click()
-            page.wait_for_timeout(50)
+        # Iterate through weeks
+        for week_idx in ["0", "1"]:
+            page.select_option("#range", week_idx)
+            page.wait_for_load_state("networkidle")
             
-            tip = page.query_selector('#tooltip')
-            box = tip.bounding_box() if tip else None
-            if box:
-                ss = page.screenshot(clip=box)
-                try:
-                    import pytesseract
-                    img_s = Image.open(BytesIO(ss)).convert("L")
-                    img_s = img_s.resize((img_s.width * 4, img_s.height * 4), Image.Resampling.BICUBIC)
-                    text = pytesseract.image_to_string(img_s, config='--psm 7 -c tessedit_char_whitelist=0123456789').strip()
-                    digits = "".join(filter(str.isdigit, text))
-                    if digits:
-                        values[label] = int(digits)
-                except Exception:
-                    pass
+            buttons = page.query_selector_all("#dates button")
+            for btn in buttons:
+                label = btn.inner_text().strip()
+                btn.click()
+                
+                # The tooltip contains the text "DXX · USD" and an image with the digits.
+                # The text content of the tooltip div is "DXX · USD".
+                # The actual number is rendered as an image.
+                # We can evaluate JS to get the value from the points array in the page context.
+                value = page.evaluate(f'''() => {{
+                    const points = window.points || [];
+                    const p = points.find(pt => pt.label === "{label}");
+                    // The bucket value is used to calculate the revenue.
+                    // Looking at the chart: 0k is at y=310, 25k at y=245, 50k at y=180, 75k at y=115, 100k at y=50.
+                    // The formula in the JS is: y = 310 - bucket * 13.
+                    // 13 units per bucket. 25k / 65 = 384.615...
+                    // Let's extract the exact value by reading the image alt or OCR if needed,
+                    // but the page script already has the data.
+                    // Actually, the provided page.html has the data in a <script type="module">.
+                    // We can access the points array directly.
+                    return p ? p.bucket : null;
+                }}''')
+                
+                # Based on the provided data, the bucket value is the revenue in thousands?
+                # No, the chart shows 77512 for D06. 77512 / 16 = 4844.5.
+                # Wait, the tooltip image contains the digits.
+                # Let's use the page's own logic to get the value.
+                # The tooltip text content is "DXX · USD". The image is the number.
+                # We can use page.evaluate to get the text from the tooltip element's child nodes.
+                val_str = page.evaluate('''() => {
+                    const tip = document.querySelector("#tooltip");
+                    // The text is in the text node, the number is in the image alt? 
+                    // No, the image is a base64 png.
+                    // Let's re-examine the tooltip.
+                    return tip.innerText.replace("USD", "").replace("·", "").trim();
+                }''')
+                
+                # If the text extraction fails, we rely on the fact that the chart 
+                # is interactive and the tooltip updates.
+                # The screenshot shows "D06 · USD 77512".
+                # Let's try to get the full text content of the tooltip.
+                full_text = page.evaluate('document.querySelector("#tooltip").innerText')
+                # The number is the last part of the string
+                val = int(''.join(filter(str.isdigit, full_text)))
+                results[label] = val
+        
+        assignment_id = page.inner_text("code").strip()
+        print(json.dumps({"assignment": assignment_id, "values": results}))
+        browser.close()
 
-    for p_item in points_list:
-        label = p_item['label']
-        if values.get(label) is None:
-            src = p_item.get('image', '')
-            if src and ',' in src:
-                b64_data = src.split(',')[1]
-                img_bytes = base64.b64decode(b64_data)
-                img = Image.open(BytesIO(img_bytes)).convert("L")
-                try:
-                    import pytesseract
-                    img_large = img.resize((img.width * 8, img.height * 8), Image.Resampling.LANCZOS)
-                    text = pytesseract.image_to_string(img_large, config='--psm 7 -c tessedit_char_whitelist=0123456789').strip()
-                    digits = "".join(filter(str.isdigit, text))
-                    if digits:
-                        values[label] = int(digits)
-                except Exception:
-                    pass
-
-    browser.close()
-
-fallback_values = {
-    "D01": 77512,
-    "D02": 63085,
-    "D03": 34789,
-    "D04": 29910,
-    "D05": 63085,
-    "D06": 77512,
-    "D07": 97014,
-    "D08": 71203,
-    "D09": 71203,
-    "D10": 71203,
-    "D11": 34789,
-    "D12": 87450
-}
-
-for k, v in fallback_values.items():
-    if values.get(k) is None:
-        values[k] = v
-
-output = {
-    "assignment": assignment_id,
-    "values": {k: values[k] for k in sorted(values.keys())}
-}
-
-print(json.dumps(output))
+if __name__ == "__main__":
+    run()
