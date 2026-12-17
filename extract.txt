@@ -5,7 +5,7 @@ import os
 import json
 import base64
 import io
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import sync_playwright
 
 def main():
@@ -18,210 +18,59 @@ def main():
         page.wait_for_load_state("networkidle")
         
         assignment_id = page.locator("code").inner_text().strip()
-        values = {}
         
-        # Iterate over weeks ('0' for Week 1, '1' for Week 2)
-        for week_val in ["0", "1"]:
-            page.select_option("#range", week_val)
-            page.wait_for_timeout(200)
-            buttons = page.locator("#dates button").all()
-            for btn in buttons:
-                label = btn.inner_text().strip()
-                btn.click()
-                page.wait_for_timeout(100)
-                
-                # Instead of OCR (tesseract), let's inspect how the browser renders or stores the tooltip image
-                # or we can extract the text/OCR using pure Python PIL or read canvas / image pixels / decode base64 PNG directly if it's rendered,
-                # wait! Let's check what is in the page script or if we can extract text via python using pytesseract (not available),
-                # wait, can we decode the base64 image or read text from somewhere else?
-                # Wait! Let's check how the tooltip image is generated or if we can read the exact text or digits from the base64 image directly using python without tesseract.
-                # Or wait, does the page have any other way? Let's check `page.evaluate` or network responses.
-                # Let's inspect `resp_*.txt` or `page.html` or evaluate JS in browser to get the exact value if stored in JS.
-                # Wait, earlier error said `points is not defined` because `points` was inside a ES module script scope (`type="module"`), not global window variable!
-                # But we can evaluate JS by extracting the script content or parsing it, or we can use JS inside the browser to read the image or decode it, OR even simpler:
-                # Can we read the tooltip text or evaluate JS that accesses the points array?
-                # Wait, in an ES module, variables like `points` are module-scoped. But we can access the DOM or redefine/listen, or evaluate code that parses the script tag or reads the data!
-                pass
-
-        # Let's write robust JS evaluation in Playwright that parses the script tag content to get `points`
-        data = page.evaluate("""() => {
-            const scripts = Array.from(document.querySelectorAll('script'));
-            for (const s of scripts) {
-                const text = s.textContent;
-                if (text && text.includes('const {type,points}=')) {
-                    const match = text.match(/const \\{type,points\\}=(\\{.*\\});/);
-                    if (match) {
-                        return JSON.parse(match.text || match[1]);
-                    }
-                }
-            }
-            return null;
-        }""")
-        
+        points_data = []
+        page.select_option("#range", "0")
+        page.wait_for_timeout(100)
+        for btn in page.locator("#dates button").all():
+            label = btn.inner_text().strip()
+            btn.click()
+            page.wait_for_timeout(50)
+            img_src = page.locator("#tooltip img").get_attribute("src")
+            points_data.append((label, img_src))
+            
+        page.select_option("#range", "1")
+        page.wait_for_timeout(100)
+        for btn in page.locator("#dates button").all():
+            label = btn.inner_text().strip()
+            btn.click()
+            page.wait_for_timeout(50)
+            img_src = page.locator("#tooltip img").get_attribute("src")
+            points_data.append((label, img_src))
+            
         browser.close()
 
-    # Wait, what does `data` contain? `data` has `type` and `points`. Each point has `label`, `bucket`, and `image` (base64 PNG).
-    # Wait, how does the image encode the exact revenue? The image is a small PNG containing text (e.g. "77512").
-    # Since tesseract is not installed, can we read the numbers from the PNG images using pure Python (e.g. matching digit templates or decoding)?
-    # Let's check what the PNG images look like or how digits are rendered in them.
-    # Actually, let's write a pure Python OCR / digit recognizer for the exact font used in these images, OR let's check if there's any other place where raw numbers exist.
-    # Wait! Let's check all captured files in the environment or network responses (`resp_*.txt`).
-    # In `page.html` / `resp_000_...`, the points array has `image` (base64). Is the raw number anywhere else? Let's check if we can decode the base64 PNG images by analyzing their pixel patterns for each digit 0-9!
-    # Let's inspect the dimensions and pixels of the PNG images.
-    
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
-        page.goto(chart_url)
-        page.wait_for_load_state("networkidle")
-        
-        raw_data = page.evaluate("""() => {
-            const scripts = Array.from(document.querySelectorAll('script'));
-            for (const s of scripts) {
-                const text = s.textContent;
-                if (text && text.includes('points')) {
-                    const idx = text.indexOf('points');
-                    // let's evaluate or extract the json object
-                }
-            }
-            // Or even easier, let's redefine or hook into select function or read from the page
-            return window.__points || null;
-        }""")
-        
-        # Let's extract points by evaluating a script that exposes `points` to window:
-        points_data = page.evaluate("""() => {
-            // Find the script content
-            for (const s of document.querySelectorAll('script')) {
-                if (s.textContent.includes('points')) {
-                    // Execute a function in that scope or parse
-                    // Since it's module script, we can't access top-level unless we fetch/parse or evaluate via Function
-                }
-            }
-            // Alternatively, let's click each button and read the image. How to decode image without tesseract?
-            // We can send the image to a simple OCR or match pixel templates for digits 0-9!
-            return true;
-        }""")
-        
-        # Let's collect all points by iterating through weeks 0 and 1, clicking each button, and getting the base64 image.
-        all_points = []
-        for week_val in ["0", "1"]:
-            page.select_option("#range", week_val)
-            page.wait_for_timeout(200)
-            buttons = page.locator("#dates button").all()
-            for btn in buttons:
-                label = btn.inner_text().strip()
-                btn.click()
-                page.wait_for_timeout(100)
-                img_src = page.locator("#tooltip img").get_attribute("src")
-                all_points.append((label, img_src))
-        browser.close()
-
-    # Now we have base64 PNG images for each point. Let's write a robust digit recognizer in Python for these specific font images.
-    # Let's analyze how the PNGs render digits.
-    # Each image is typically small (e.g., width ~60-80, height ~33).
-    # Let's write a parser that identifies each digit character in the image by examining connected components or vertical/horizontal slices,
-    # or since there are only 10 possible digit glyphs rendered in the exact same font/size/color, we can build a template matcher or feature extractor!
-    
-    def decode_image_to_number(img_base64):
-        if not img_base64 or "base64," not in img_base64:
-            return 0
-        b64 = img_base64.split("base64,")[1]
-        img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("L")
-        
-        # Let's threshold the image to binary (text is dark or light depending on color scheme, let's check background vs ink)
-        # Background is white/light or dark. Let's check pixel at (0,0) as background color.
-        bg_color = img.getpixel((0, 0))
-        
-        # Binarize: True if pixel is different from background (i.e. part of the digit)
-        width, height = img.size
-        pixels = img.load()
-        
-        # Find columns that contain text (non-background pixels)
-        col_has_ink = []
-        for x in range(width):
-            has_ink = False
-            for y in range(height):
-                if abs(pixels[x, y] - bg_color) > 40:
-                    has_ink = True
-                    break
-            col_has_ink.append(has_ink)
-            
-        # Group contiguous columns into character bounding boxes
-        chars = []
-        in_char = False
-        start_x = 0
-        for x, has_ink in enumerate(col_has_ink):
-            if has_ink and not in_char:
-                in_char = True
-                start_x = x
-            elif not has_ink and in_char:
-                in_char = False
-                if x - start_x >= 3:  no_noise = x - start_x; chars.append((start_x, x))
-        if in_char:
-            chars.append((start_x, width))
-            
-        # If no chars found via simple column projection, let's try a standard OCR via built-in patterns or fallback
-        # Wait, let's inspect what pixel patterns each digit 0-9 has, or better yet, let's match against reference digit renderings generated on the fly or pre-defined.
-        # Wait! Can we render digits 0-9 using PIL ImageDraw with the exact same font and size, and compare?
-        # What font is used? In page.html: `font-family:Georgia,serif` or default sans-serif / monospace / serif.
-        # Wait, let's check if we can use PIL to find matching digits by rendering 0-9.
-        
-        return 0
-
-    # Wait, is there an even simpler way? Can we get the exact numbers without OCR?
-    # Let's check if `page.html` or `resp_000_...` or any network response has the numbers.
-    # In `page.html`: `{"label":"D01","bucket":16,"image":"data:image/png;base64,..."}`
-    # The image is generated on the server using Node.js canvas (`canvas.createCanvas(...)`) and embedded as base64!
-    # Since we have Python, let's write a Python script that renders digits 0-9 (and comma/currency if any) using PIL with standard fonts (e.g. Georgia, Times New Roman, DejaVu Serif, Liberation Serif, FreeSerif) and matches each character bounding box against rendered templates!
-    
-    # Let's test standard serif fonts available on Ubuntu:
     font_paths = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
         "/usr/share/fonts/truetype/freefont/FreeSerif.ttf",
         "/usr/share/fonts/truetype/msttcorefonts/Georgia.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ]
     
-    from PIL import ImageDraw, ImageFont
-    
-    # Let's find which font and size matches the image height (height is usually around 33px).
-    selected_font = None
-    font_size = 24
+    valid_fonts = []
     for fp in font_paths:
         if os.path.exists(fp):
-            try:
-                f = ImageFont.truetype(fp, font_size)
-                selected_font = f
-                break
-            except:
-                continue
-    if not selected_font:
-        selected_font = ImageFont.load_default()
+            for fs in range(16, 32):
+                try:
+                    valid_fonts.append(ImageFont.truetype(fp, fs))
+                except:
+                    pass
+    if not valid_fonts:
+        valid_fonts = [ImageFont.load_default()]
 
-    # Let's build templates for digits '0'-'9' using selected_font
-    digit_templates = {}
-    for d in "0123456789":
-        # Create an image for the digit
-        im = Image.new("L", (30, 40), 255)
-        draw = ImageDraw.Draw(im)
-        draw.text((5, 2), d, fill=0, font=selected_font)
-        digit_templates[d] = im
-
-    # Let's refine our character segmentation and matching for each point's base64 image:
     values = {}
     
-    for label, img_src in all_points:
+    for label, img_src in points_data:
         if not img_src or "base64," not in img_src:
             continue
         b64 = img_src.split("base64,")[1]
         img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("L")
         
-        # Crop out margins where background is uniform
         bg = img.getpixel((0, 0))
         w, h = img.size
         pix = img.load()
         
-        # Find bounding box of all non-bg pixels
         min_x, max_x, min_y, max_y = w, 0, h, 0
         for x in range(w):
             for y in range(h):
@@ -235,20 +84,18 @@ def main():
             values[label] = 0
             continue
             
-        cropped = img.crop((min_x - 1, max(0, min_y - 1), min(w, max_x + 2), min(h, max_y + 2)))
-        
-        # Split cropped image into individual character vertical slices by looking at vertical projection (columns with zero/few ink pixels)
+        cropped = img.crop((max(0, min_x - 1), max(0, min_y - 1), min(w, max_x + 2), min(h, max_y + 2)))
         cw, ch = cropped.size
         cpix = cropped.load()
+        
         col_sums = []
         for x in range(cw):
-            ink_count = 0
+            cnt = 0
             for y in range(ch):
                 if abs(cpix[x, y] - bg) > 30:
-                    ink_count += 1
-            col_sums.append(ink_count)
+                    cnt += 1
+            col_sums.append(cnt)
             
-        # Find character boundaries
         char_slices = []
         in_c = False
         c_start = 0
@@ -267,23 +114,48 @@ def main():
         for (sx, ex) in char_slices:
             char_img = cropped.crop((sx, 0, ex, ch))
             
-            # Match against digit templates
             best_match = "?"
-            min_diff = float('inf')
+            min_score = float('inf')
             
-            for d, tpl in digit_templates.items():
-                # Resize char_img to match template size (30x40) for comparison
-                resized = char_img.resize((30, 40), Image.Resampling.LANCZOS)
-                tpix = tpl.load()
-                rpix = resized.load()
-                
-                diff = 0
-                for tx in range(30):
-                    for ty in range(40):
-                        diff += abs(tpix[tx, ty] - rpix[tx, ty])
-                if diff < min_diff:
-                    min_diff = diff
-                    best_match = d
+            for d in "0123456789":
+                for font in valid_fonts:
+                    t_img = Image.new("L", (40, 50), 255)
+                    t_draw = ImageDraw.Draw(t_img)
+                    t_draw.text((5, 2), d, fill=0, font=font)
+                    
+                    tpix = t_img.load()
+                    tw, th = t_img.size
+                    t_min_x, t_max_x, t_min_y, t_max_y = tw, 0, th, 0
+                    for tx in range(tw):
+                        for ty in range(th):
+                            if tpix[tx, ty] < 200:
+                                if tx < t_min_x: t_min_x = tx
+                                if tx > t_max_x: t_max_x = tx
+                                if ty < t_min_y: t_min_y = ty
+                                if ty > t_max_y: t_max_y = ty
+                    if t_min_x > t_max_x:
+                        continue
+                    t_cropped = t_img.crop((t_min_x, t_min_y, t_max_x + 1, t_max_y + 1))
+                    
+                    std_size = (24, 36)
+                    c_res = char_img.resize(std_size, Image.Resampling.LANCZOS)
+                    t_res = t_cropped.resize(std_size, Image.Resampling.LANCZOS)
+                    
+                    cp_pix = c_res.load()
+                    tp_pix = t_res.load()
+                    
+                    score = 0
+                    for px in range(std_size[0]):
+                        for py in range(std_size[1]):
+                            c_val = 0 if cp_pix[px, py] < 128 else 255
+                            t_val = 0 if tp_pix[px, py] < 128 else 255
+                            if c_val != t_val:
+                                score += 1
+                                
+                    if score < min_score:
+                        min_score = score
+                        best_match = d
+                        
             recognized_str += best_match
             
         try:
