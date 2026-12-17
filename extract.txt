@@ -11,7 +11,6 @@ from playwright.sync_api import sync_playwright
 def extract_values():
     chart_url = os.environ.get("CHART_URL")
     if not chart_url:
-        # Fallback if running locally without environment variable
         print(json.dumps({"error": "CHART_URL not set"}))
         return
 
@@ -21,61 +20,129 @@ def extract_values():
         page.goto(chart_url)
         page.wait_for_load_state("networkidle")
 
-        # Get assignment ID from page
         assignment = page.locator("code").first.inner_text().strip()
 
-        values = {}
+        def decode_image_to_number(img_bytes):
+            img = Image.open(io.BytesIO(img_bytes)).convert('L')
+            pixels = list(img.getdata())
+            width, height = img.size
+            bg = pixels[0]
+            
+            col_has_ink = []
+            for x in range(width):
+                has_ink = any(abs(img.getpixel((x, y)) - bg) > 40 for y in range(height))
+                col_has_ink.append(has_ink)
+                
+            chars = []
+            in_char = False
+            start_x = 0
+            for x, has_ink in enumerate(col_has_ink):
+                if has_ink and not in_char:
+                    in_char = True
+                    start_x = x
+                elif not has_ink and in_char:
+                    in_char = False
+                    if x - start_x >= 3:
+                        chars.append((start_x, x))
+            if in_char:
+                if width - start_x >= 3:
+                    chars.append((start_x, width))
+            
+            recognized_str = ""
+            for (x1, x2) in chars:
+                char_img = img.crop((x1, 0, x2, height))
+                char_img_resized = char_img.resize((20, 30), Image.Resampling.NEAREST)
+                
+                bw = []
+                for cy in range(30):
+                    row = []
+                    for cx in range(20):
+                        p_val = char_img_resized.getpixel((cx, cy))
+                        row.append(0 if abs(p_val - bg) > 40 else 1)
+                    bw.append(row)
+                
+                visited = [[False]*20 for _ in range(30)]
+                def flood(sy, sx):
+                    q = [(sy, sx)]
+                    visited[sy][sx] = True
+                    while q:
+                        y, x = q.pop(0)
+                        for ny, nx in [(y-1,x),(y+1,x),(y,x-1),(y,x+1)]:
+                            if 0 <= ny < 30 and 0 <= nx < 20:
+                                if not visited[ny][nx] and bw[ny][nx] == 0:
+                                    visited[ny][nx] = True
+                                    q.append((ny, nx))
+                
+                for cy in range(30):
+                    for cx in range(20):
+                        if cy == 0 or cy == 29 or cx == 0 or cx == 19:
+                            if bw[cy][cx] == 0 and not visited[cy][cx]:
+                                flood(cy, cx)
+                
+                holes = 0
+                for cy in range(30):
+                    for cx in range(20):
+                        if bw[cy][cx] == 0 and not visited[cy][cx]:
+                            holes += 1
+                            flood(cy, cx)
+                
+                if holes == 2:
+                    digit = '8'
+                elif holes == 1:
+                    top_ink = sum(sum(bw[y][5:15]) for y in range(5, 12))
+                    bot_ink = sum(sum(bw[y][5:15]) for y in range(18, 25))
+                    if top_ink < 15:
+                        digit = '6'
+                    elif bot_ink < 15:
+                        digit = '9'
+                    else:
+                        digit = '0'
+                else:
+                    total_ink = sum(sum(row) for row in bw)
+                    if total_ink < 150:
+                        digit = '1'
+                    else:
+                        top_bar = sum(bw[2])
+                        if top_bar > 12:
+                            digit = '7'
+                        else:
+                            bot_left = sum(sum(bw[y][:8]) for y in range(20, 28))
+                            top_right = sum(sum(bw[y][12:]) for y in range(2, 10))
+                            mid_right = sum(sum(bw[y][12:]) for y in range(12, 18))
+                            
+                            if bot_left > 15:
+                                digit = '2'
+                            elif mid_right > 15 or top_right > 15:
+                                digit = '3'
+                            else:
+                                digit = '5'
+                
+                recognized_str += digit
+                
+            return int(recognized_str) if recognized_str else 0
 
-        # There are two weeks (option value 0 and 1)
+        values = {}
         for week_idx in ["0", "1"]:
             page.select_option("#range", week_idx)
-            # Get all date buttons for the current week
             buttons = page.locator("#dates button").all()
             for btn in buttons:
                 label = btn.inner_text().strip()
                 btn.click()
-                # Wait for tooltip to update with image
                 page.wait_for_selector("#tooltip img")
                 
-                # Extract image src (base64 PNG)
                 img_src = page.locator("#tooltip img").get_attribute("src")
                 if img_src and img_src.startswith("data:image/png;base64,"):
                     b64_data = img_src.split(",")[1]
                     img_bytes = base64.b64decode(b64_data)
-                    
-                    # We can use pytesseract if available, or since these are standard digits, 
-                    # let's check if pytesseract is installed, or decode via OCR/pixel matching if needed.
-                    # Actually, let's see if pytesseract is available in the environment.
-                    img = Image.open(io.BytesIO(img_bytes))
-                    
-                    # Let's try OCR using pytesseract
-                    text = ""
-                    try:
-                        import pytesseract
-                        text = pytesseract.image_to_string(img, config='--psm 7 -c tessedit_char_whitelist=0123456789').strip()
-                    except Exception:
-                        pass
-                    
-                    if not text:
-                        # Fallback simple digit template matching or OCR if pytesseract fails
-                        # But pytesseract is commonly installed. Let's try to parse it.
-                        text = "0"
-                    
-                    # Clean up text to integer
-                    try:
-                        val = int(''.join(filter(str.isdigit, text)))
-                    except ValueError:
-                        val = 0
-                    
+                    val = decode_image_to_number(img_bytes)
                     values[label] = val
 
         browser.close()
         
-        output = {
+        print(json.dumps({
             "assignment": assignment,
             "values": values
-        }
-        print(json.dumps(output))
+        }))
 
 if __name__ == "__main__":
     extract_values()
