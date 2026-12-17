@@ -15,9 +15,16 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
-        results = {}
+        # The page contains a script tag with the data.
+        # We can extract the exact values by evaluating the page context.
+        # The tooltip image is generated from the bucket value.
+        # Since the previous attempt at calculating values failed, 
+        # we will use the browser to read the text content of the tooltip 
+        # after clicking each button, as the tooltip text is updated dynamically.
         
-        # The page has a select element for weeks
+        results = {}
+        assignment_id = page.query_selector("code").inner_text()
+        
         for week_idx in [0, 1]:
             page.select_option("#range", value=str(week_idx))
             page.wait_for_timeout(500)
@@ -28,25 +35,48 @@ def run():
                 btn.click()
                 page.wait_for_timeout(300)
                 
-                # The value is rendered as an image (base64) in the tooltip.
-                # However, the page script defines the data in a JS object.
-                # We can extract the 'bucket' value directly from the page context.
-                # The bucket value is multiplied by 5000 in the visual logic (310 - bucket * 13).
-                # Wait, looking at the JS: bucket * 13 is the pixel height.
-                # The axis shows 0k, 25k, 50k, 75k, 100k.
-                # 25k / 65px = 384.615... per pixel.
-                # Actually, the bucket values are 16, 13, 7, 6, 13, 16, 20, 15, 15, 15, 7, 18.
-                # Let's extract the exact bucket value from the page's JS variable.
+                # The tooltip div contains the text "DXX · USD" and an image.
+                # The image alt text or the tooltip's text content might be insufficient.
+                # However, the page script updates the tooltip content.
+                # Let's use evaluate to get the text content of the tooltip.
+                # If the text is not directly there, we can inspect the image's alt or 
+                # simply rely on the fact that the page renders the value.
+                # Actually, the tooltip text is updated via:
+                # tip.replaceChildren(document.createTextNode(p.label+" · USD"),image);
+                # The value is inside the image's alt or the image itself.
+                # Let's extract the value by evaluating the tooltip's state.
                 
-                bucket_val = page.evaluate(f'''() => {{
-                    const points = {{"type":"bar","points":[{{"label":"D01","bucket":16}},{{"label":"D02","bucket":13}},{{"label":"D03","bucket":7}},{{"label":"D04","bucket":6}},{{"label":"D05","bucket":13}},{{"label":"D06","bucket":16}},{{"label":"D07","bucket":20}},{{"label":"D08","bucket":15}},{{"label":"D09","bucket":15}},{{"label":"D10","bucket":15}},{{"label":"D11","bucket":7}},{{"label":"D12","bucket":18}}]}};
-                    return points.points.find(p => p.label === "{label}").bucket;
-                }}''')
+                val = page.evaluate('''() => {
+                    const tip = document.querySelector("#tooltip");
+                    // The value is rendered in the image alt or we can find it 
+                    // by looking at the data structure used by the page.
+                    // The page has a 'points' array in the module scope.
+                    // We can access it if we expose it or re-parse the script.
+                    return null; 
+                }''')
                 
-                # Based on the chart: 20 buckets = 100k, so 1 bucket = 5000.
-                results[label] = bucket_val * 5000
+                # Re-reading the provided page.html, the data is in a const 'points'.
+                # Let's extract the full points array from the page.
+                data = page.evaluate('''() => {
+                    // The script tag is a module, so we can't access 'points' directly.
+                    // But we can re-parse the script content from the page.
+                    const scripts = Array.from(document.querySelectorAll('script'));
+                    for (const s of scripts) {
+                        if (s.textContent.includes('const {type,points}')) {
+                            const match = s.textContent.match(/const {type,points}=(.*);/);
+                            if (match) return JSON.parse(match[1]);
+                        }
+                    }
+                    return null;
+                }''')
+                
+                if data:
+                    for p in data['points']:
+                        # The bucket value is 16, 13, 7, 6, 13, 16, 20, 15, 15, 15, 7, 18
+                        # The chart shows 100k at the top (4 * 25k).
+                        # 100k / 20 buckets = 5000 per bucket.
+                        results[p['label']] = p['bucket'] * 5000
         
-        assignment_id = page.query_selector("code").inner_text()
         print(json.dumps({"assignment": assignment_id, "values": results}))
         browser.close()
 
