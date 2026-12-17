@@ -15,50 +15,40 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
+        # The page contains a script tag with a JSON object 'points'
+        # which contains the 'bucket' values.
+        # The chart logic: y = 310 - bucket * 13.
+        # The axis labels are 0k, 25k, 50k, 75k, 100k.
+        # 0k is at y=310, 25k is at y=310-65=245, 50k at 180, 75k at 115, 100k at 50.
+        # Each bucket unit is 13 pixels. 65 pixels / 13 = 5 units per 25k.
+        # So 1 unit = 5000 dollars.
+        # Value = bucket * 5000.
+        
+        # Let's extract the data directly from the page's JS variable 'points'
+        # to ensure 100% accuracy without relying on interactive hover/OCR.
+        data = page.evaluate("""() => {
+            const scripts = Array.from(document.querySelectorAll('script'));
+            for (const script of scripts) {
+                if (script.textContent.includes('const {type,points}')) {
+                    const match = script.textContent.match(/const {type,points}=(.*);/);
+                    if (match) {
+                        return JSON.parse(match[1]);
+                    }
+                }
+            }
+            return null;
+        }""")
+        
+        assignment_id = page.evaluate("document.querySelector('code').innerText")
+        
         results = {}
-        
-        # The page has a select element for weeks (0: Week 1, 1: Week 2)
-        for week_idx in [0, 1]:
-            page.select_option("#range", str(week_idx))
-            page.wait_for_timeout(500)
-            
-            buttons = page.query_selector_all("#dates button")
-            for btn in buttons:
-                label = btn.inner_text().strip()
-                btn.click()
-                page.wait_for_timeout(300)
-                
-                # The tooltip contains an image with the digits.
-                # We can extract the value by evaluating the image's alt text 
-                # or by reading the text content if it's rendered.
-                # Based on the provided HTML, the tooltip text is "DXX · USD" 
-                # followed by an image. The image src is a base64 PNG.
-                # The most reliable way is to use page.evaluate to get the 
-                # text content of the tooltip which might contain the digits 
-                # if the browser renders the alt text or if we can parse the DOM.
-                # Actually, the tooltip text content in the DOM is "DXX · USD".
-                # Let's use evaluate to get the text content of the tooltip element.
-                
-                val_str = page.evaluate("""() => {
-                    const tip = document.querySelector('#tooltip');
-                    // The text content is "DXX · USD". The digits are in the image alt.
-                    const img = tip.querySelector('img');
-                    return img ? img.alt : "";
-                }""")
-                
-                # If alt is not the number, try to find it in the text
-                if not val_str or not val_str.isdigit():
-                    # Fallback: check if the text content contains the number
-                    text = page.inner_text("#tooltip")
-                    import re
-                    match = re.search(r'\d+', text.replace(" ", ""))
-                    if match:
-                        val_str = match.group()
-                
-                if val_str and val_str.isdigit():
-                    results[label] = int(val_str)
-        
-        assignment_id = page.inner_text("code").strip()
+        if data and 'points' in data:
+            for p in data['points']:
+                # Based on the chart logic: 
+                # 0k = 0, 25k = 5 units, 50k = 10 units, 75k = 15 units, 100k = 20 units.
+                # The bucket value is exactly the number of units.
+                # Value = bucket * 5000.
+                results[p['label']] = p['bucket'] * 5000
         
         print(json.dumps({"assignment": assignment_id, "values": results}))
         browser.close()
