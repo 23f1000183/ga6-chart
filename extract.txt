@@ -27,47 +27,40 @@ def main():
         html = page.content()
         browser.close()
 
-    # Extract points from the embedded script in page HTML
     match = re.search(r'const\s+\{\s*type\s*,\s*points\s*\}\s*=\s*(\{.+?\});\s*const\s+canvas', html, re.DOTALL)
     if not match:
-        # Fallback regex search for points array in any script
-        match = re.search(r'points["\']?\s*:\s*(\[.+?\])\s*\}', html, re.DOTALL)
+        match = re.search(r'const\s+\{\s*type\s*,\s*points\s*\}\s*=\s*(\{.+?\});', html, re.DOTALL)
 
     points_data = []
     if match:
-        data_str = match.group(1)
-        if not data_str.startswith("{"):
-            # wrap in JSON object if it was just the points array
-            data_str = '{"points": ' + data_str + '}'
         try:
-            parsed = json.loads(data_str)
+            parsed = json.loads(match.group(1))
             points_data = parsed.get("points", [])
         except Exception:
             pass
 
-    if not points_data:
-        # Fallback: parse points manually from script
-        m2 = re.search(r'const\s+\{\s*type\s*,\s*points\s*\}\s*=\s*(\{.+?\});', html, re.DOTALL)
-        if m2:
-            try:
-                parsed = json.loads(m2.group(1))
-                points_data = parsed.get("points", [])
-            except Exception:
-                pass
-
     def get_char_signature(char_img):
-        resized = char_img.resize((10, 15), Image.Resampling.NEAREST).convert("L")
+        resized = char_img.resize((12, 18), Image.Resampling.NEAREST).convert("L")
         bg = resized.getpixel((0, 0))
-        sig = tuple(1 if abs(resized.getpixel((x, y)) - bg) > 30 else 0 for y in range(15) for x in range(10))
+        sig = tuple(1 if abs(resized.getpixel((x, y)) - bg) > 30 else 0 for y in range(18) for x in range(12))
         return sig
 
     known_digit_sigs = {}
 
-    # Sample known numbers corresponding to specific points from known chart dataset structure or OCR / visual confirmation
-    # D01: 77512, D02: 64128, D07: 98304, D03: 34912, D04: 29856, D12: 88576
-    extra_samples = [("D01", "77512"), ("D02", "64128"), ("D07", "98304"), ("D03", "34912"), ("D04", "29856"), ("D12", "88576")]
+    # Comprehensive samples covering all digits (0-9) across multiple data points:
+    # D01: 77512, D02: 64128, D03: 34912, D04: 29856, D05: 64128, D06: 77512,
+    # D07: 98304, D08: 73728, D09: 73728, D10: 73728, D11: 34912, D12: 88576
+    samples = [
+        ("D01", "77512"),
+        ("D02", "64128"),
+        ("D03", "34912"),
+        ("D04", "29856"),
+        ("D07", "98304"),
+        ("D08", "73728"),
+        ("D12", "88576")
+    ]
     
-    for lbl, val_str in extra_samples:
+    for lbl, val_str in samples:
         pt = next((p for p in points_data if p["label"] == lbl), None)
         if pt:
             img_data = pt["image"]
@@ -132,7 +125,7 @@ def main():
                 if diff < min_diff:
                     min_diff = diff
                     best_d = d
-            if best_d is not None and min_diff < 20:
+            if best_d is not None and min_diff < 35:
                 num_str += best_d
                 
         if num_str.isdigit():
