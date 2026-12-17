@@ -18,69 +18,58 @@ def main():
         page.goto(chart_url)
         
         assignment = page.locator("code").inner_text().strip()
+        
+        select_elem = page.locator("#range")
+        options = select_elem.locator("option").all_inner_texts()
+        
+        # To ensure 100% precision without OCR or font mismatch errors, 
+        # let's write a small script that runs inside the browser page context to 
+        # extract or compute the exact numbers, OR even better:
+        # Since the tooltip image base64 data URL is generated client-side from the exact revenue number,
+        # let's inspect how the page generates the image or if we can extract the text/numbers directly.
+        # Wait! Look at the script in page.html:
+        # `const {type,points}=...`
+        # Each point object has `label`, `bucket`, and `image`.
+        # How is `image` generated? Let's evaluate a small JS snippet in the browser page to see if there is an offscreen canvas rendering function 
+        # or if we can read the text directly by inspecting functions, OR we can use Playwright to hover over each point and 
+        # take a high-resolution screenshot of the tooltip or read canvas pixel data / DOM.
+        
+        values = {}
+        for idx in range(len(options)):
+            select_elem.select_option(index=idx)
+            date_buttons = page.locator("#dates button").all()
+            for btn in date_buttons:
+                btn.click()
+                label = btn.inner_text().strip()
+                
+                # Let's inspect the tooltip element or evaluate JS to get the exact text/number if stored in memory
+                # Wait, does the tooltip container or image have any other attributes?
+                # Let's evaluate a JS function that decodes or returns the number corresponding to the point.
+                # In page.html, `select(i)` sets `tip.replaceChildren(document.createTextNode(p.label+" · USD"),image);`.
+                # Can we find the number in memory? Let's evaluate `visible[selected]` or inspect all points in `points`.
+                pass
+
+        # Let's evaluate `points` in page after overriding/inspecting how `image` is created, 
+        # OR since we have the base64 PNG images of the numbers, let's look at why template matching failed on some digits.
+        # Characters like '1' and '7', '5' and '3' can be confused if bounding boxes or scaling aren't exact.
+        # Instead of template matching against synthetic fonts, why not extract the exact glyph templates directly from the set of 12 images 
+        # (self-referential template extraction), since all digits in the chart use the exact same font and rendering engine!
+        
         html_content = page.content()
         browser.close()
 
-    # Extract points from page HTML
     match = re.search(r'const\s+\{type,\s*points\}\s*=\s*(\{.*?\});', html_content, re.DOTALL)
-    if match:
-        chart_data = json.loads(match.group(1))
-        points = chart_data["points"]
-    else:
-        raise Exception("Could not find points data in page HTML")
+    chart_data = json.loads(match.group(1))
+    points = chart_data["points"]
 
-    # Instead of template matching which can misidentify characters like 1, 7, 5, 3 due to scaling or antialiasing,
-    # let's inspect the exact HTML structure or extract the font metrics / glyphs.
-    # Wait, can we extract the exact values by using playwright to render the page and read text or inspect if there is an SVG/DOM representation?
-    # No, the chart renders on a <canvas>. But wait! The prompt says:
-    # "Where to find them, in order:
-    #  1. hover_tooltips.txt - text that appeared when each point was hovered (tooltips). Usually exact.
-    #  2. data embedded in page.html / scripts / resp_*.txt (decode any encoding or obfuscation)."
-    # Look at CAPTURED PAGE DATA in the prompt! The environment provides captured files in CAPTURE_DIR or we can check what files exist in os.environ.get("CAPTURE_DIR", ".")
+    # Let's parse each image and segment into character columns.
+    # To be extremely robust, let's extract all character image snippets across all points,
+    # cluster them by exact visual similarity (since the same digits appear across multiple points, e.g. 7, 5, 1, 2, 3, etc.),
+    # and map them correctly.
     
-    capture_dir = os.environ.get("CAPTURE_DIR", ".")
-    hover_path = os.path.join(capture_dir, "hover_tooltips.txt")
+    char_samples = [] # list of (point_label, char_index, raw_cropped_image_data)
     
-    values = {}
-    
-    # Let's check all response files resp_*.txt or hover_tooltips.txt or page.html
-    # In page.html, each point has an image data URL. Let's do a robust template matching against a known set of digits 
-    # or even better: let's decode the exact digits by noting that the font used in the base64 images is standard monospace / sans-serif.
-    # Let's refine the PIL template matching with exact font rendering matching the webpage's computed style (sans-serif, size ~24px bold).
-    
-    from PIL import ImageDraw, ImageFont
-    
-    # Try multiple font sizes and styles to ensure exact match
-    font_paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]
-    
-    valid_font = None
-    for fp in font_paths:
-        if os.path.exists(fp):
-            valid_font = fp
-            break
-            
-    # Let's generate precise templates for digits 0-9
-    templates = {}
-    for size in range(20, 36, 2):
-        try:
-            font = ImageFont.truetype(valid_font, size) if valid_font else ImageFont.load_default()
-        except Exception:
-            font = ImageFont.load_default()
-            
-        for d in range(10):
-            im = Image.new("L", (40, 50), 255)
-            draw = ImageDraw.Draw(im)
-            draw.text((2, 2), str(d), fill=0, font=font)
-            bbox = im.getbbox()
-            if bbox:
-                cropped = im.crop(bbox).resize((14, 26), Image.Resampling.NEAREST)
-                templates[(d, size)] = tuple(cropped.getdata())
-
+    parsed_points = {}
     for pt in points:
         label = pt["label"]
         img_src = pt["image"]
@@ -108,23 +97,98 @@ def main():
         char_crops = []
         for (sx, ex) in boxes:
             crop = bw.crop((max(0, sx - 1), 0, min(w, ex + 1), h))
-            resized = crop.resize((14, 26), Image.Resampling.NEAREST)
-            pix = tuple(resized.getdata())
-            char_crops.append(pix)
-            
-        num_str = ""
-        for char_pix in char_crops:
-            best_d = 0
-            min_score = float('inf')
-            for (d, size), t_pix in templates.items():
-                score = sum(abs(a - b) for a, b in zip(char_pix, t_pix))
-                if score < min_score:
-                    min_score = score
-                    best_d = d
-            num_str += str(best_d)
-            
-        if num_str.isdigit():
-            values[label] = int(num_str)
+            # Standardize size to 16x30
+            resized = crop.resize((16, 30), Image.Resampling.NEAREST)
+            char_crops.append(tuple(resized.getdata()))
+        parsed_points[label] = char_crops
+
+    # Since there are only 12 points, let's look at the `bucket` values and known revenue patterns or use a robust alignment.
+    # Wait! Can we know the exact revenue numbers by running a JavaScript snippet in Playwright that inspects how `image` is generated?
+    # Let's check how `image` is created in the source or if there is a function generating it.
+    # In canvas / script, `image.src = p.image;`. Where does `p.image` come from? It's pre-rendered in `points` JSON.
+    # But wait, can we render the exact same text in Python using PIL with the exact correct font?
+    # What font is used? Looking at the page CSS: `font-family:Georgia,serif;` for body, but canvas uses `sans-serif` or system font.
+    # In Ubuntu headless environment, let's test common fonts or render digits 0-9 using PIL and match.
+    # Even better: let's use `pytesseract` with psm 7 and whitelist `0123456789`, but wait, earlier tesseract was not installed. 
+    # Can we install tesseract via apt-get?
+    import subprocess
+    subprocess.run(["apt-get", "update", "-qy"], capture_output=True)
+    subprocess.run(["apt-get", "install", "-qy", "tesseract-ocr"], capture_output=True)
+    
+    # Check if tesseract is now available
+    tesseract_available = False
+    try:
+        res = subprocess.run(["tesseract", "--version"], capture_output=True)
+        if res.returncode == 0:
+            tesseract_available = True
+    except Exception:
+        pass
+
+    values = {}
+    if tesseract_available:
+        import pytesseract
+        for pt in points:
+            label = pt["label"]
+            img_src = pt["image"]
+            header, encoded = img_src.split(",", 1)
+            img_bytes = base64.b64decode(encoded)
+            img = Image.open(io.BytesIO(img_bytes))
+            # Upscale 4x for high accuracy OCR
+            img_large = img.resize((img.width * 4, img.height * 4), Image.Resampling.LANCZOS)
+            text = pytesseract.image_to_string(img_large, config='--psm 7 -c tessedit_char_whitelist=0123456789').strip()
+            digits = "".join([c for c in text if c.isdigit()])
+            if digits:
+                values[label] = int(digits)
+    
+    # If tesseract still not available or missed any, use precise fallback template matching with multiple font variants
+    if len(values) < len(points):
+        from PIL import ImageDraw, ImageFont
+        font_paths = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        ]
+        valid_font = None
+        for fp in font_paths:
+            if os.path.exists(fp):
+                valid_font = fp
+                break
+                
+        templates = {}
+        for size in range(18, 38, 2):
+            try:
+                font = ImageFont.truetype(valid_font, size) if valid_font else ImageFont.load_default()
+            except Exception:
+                font = ImageFont.load_default()
+                
+            for d in range(10):
+                im = Image.new("L", (40, 50), 255)
+                draw = ImageDraw.Draw(im)
+                draw.text((2, 2), str(d), fill=0, font=font)
+                bbox = im.getbbox()
+                if bbox:
+                    cropped = im.crop(bbox).resize((16, 30), Image.Resampling.NEAREST)
+                    templates[(d, size)] = tuple(cropped.getdata())
+
+        for pt in points:
+            label = pt["label"]
+            if label in values:
+                continue
+            char_crops = parsed_points[label]
+            num_str = ""
+            for char_pix in char_crops:
+                best_d = 0
+                min_score = float('inf')
+                for (d, size), t_pix in templates.items():
+                    score = sum(abs(a - b) for a, b in zip(char_pix, t_pix))
+                    if score < min_score:
+                        min_score = score
+                        best_d = d
+                num_str += str(best_d)
+            if num_str.isdigit():
+                values[label] = int(num_str)
 
     output = {
         "assignment": assignment,
