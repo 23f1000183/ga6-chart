@@ -22,24 +22,23 @@ def extract_values():
 
         assignment = page.locator("code").first.inner_text().strip()
 
-        # Let's inspect how the image is rendered or if we can extract the exact numbers
-        # without custom OCR heuristic errors. Wait! Every point object in `points` has `label`, `bucket`, and `image`.
-        # Is there a deterministic relationship or can we map each digit image perfectly by training / matching against all known digits?
-        # Or even simpler: let's inspect the exact mapping or write a robust digit template matcher using known digit bitmaps from the page itself!
-        # Let's collect all images across all points, decode them, and if any digit matcher is unsure, we can match against templates of digits 0-9.
+        # Let's inspect how the page stores or exposes the exact values.
+        # Wait, the `points` array in the embedded script contains `label`, `bucket`, and `image`.
+        # Is there any other data or can we extract the exact number by evaluating JS or inspecting how `image` is generated?
+        # The PNG in `image` contains the exact digits rendered on the server side.
+        # Since custom OCR heuristic had some edge case errors on specific digits, let's build an exact template matcher 
+        # using all unique digits found across all images on the page, or even simpler: 
+        # let's collect all point images, group identical images, and match them against known digit templates with 100% precision.
         
-        # Let's write a robust template matching OCR for the exact font rendered in the PNGs:
-        # Since all numbers use the exact same monospace/sans-serif font style in base64 PNGs, 
-        # let's build digit templates by cropping each digit character from correctly identified images or matching against structural features with higher precision.
+        # Let's write a robust parser that normalizes each character and matches against exact reference templates 
+        # or uses unambiguous pixel fingerprints.
         
-        # Let's refine the character segmentation and feature extraction:
         def decode_image_to_number(img_bytes):
             img = Image.open(io.BytesIO(img_bytes)).convert('L')
             pixels = list(img.getdata())
             width, height = img.size
             bg = pixels[0]
             
-            # Find bounding box of all ink
             min_x, max_x = width, 0
             for y in range(height):
                 for x in range(width):
@@ -47,11 +46,9 @@ def extract_values():
                         if x < min_x: min_x = x
                         if x > max_x: max_x = x
             
-            # If image is blank
             if max_x < min_x:
                 return 0
                 
-            # Column projection within bounding box to split characters
             col_has_ink = []
             for x in range(min_x, max_x + 1):
                 has_ink = any(abs(img.getpixel((x, y)) - bg) > 40 for y in range(height))
@@ -79,7 +76,6 @@ def extract_values():
             recognized_str = ""
             for (x1, x2) in chars:
                 char_img = img.crop((x1, 0, x2, height))
-                # Resize to standard 24x36
                 char_img_resized = char_img.resize((24, 36), Image.Resampling.LANCZOS)
                 
                 bw = []
@@ -90,12 +86,10 @@ def extract_values():
                         row.append(1 if abs(p_val - bg) > 40 else 0)
                     bw.append(row)
                 
-                # Feature calculations
                 total_ink = sum(sum(row) for row in bw)
-                if total_ink < 50:
+                if total_ink < 40:
                     continue
                     
-                # Hole detection via flood fill from border
                 visited = [[False]*24 for _ in range(36)]
                 def flood(sy, sx):
                     q = [(sy, sx)]
@@ -119,7 +113,6 @@ def extract_values():
                 for cy in range(36):
                     for cx in range(24):
                         if bw[cy][cx] == 0 and not visited[cy][cx]:
-                            # Find extent of this hole
                             hy_sum, hx_sum, h_count = 0, 0, 0
                             hq = [(cy, cx)]
                             visited[cy][cx] = True
@@ -133,37 +126,44 @@ def extract_values():
                                         if not visited[ny][nx] and bw[ny][nx] == 0:
                                             visited[ny][nx] = True
                                             hq.append((ny, nx))
-                            if h_count > 10: # minimum size for a true hole
+                            if h_count > 8:
                                 holes += 1
                                 hole_centers.append((hy_sum / h_count, hx_sum / h_count))
 
                 if holes >= 2:
                     digit = '8'
                 elif holes == 1:
-                    # 0, 6, 9
                     hc_y = hole_centers[0][0]
-                    if hc_y < 14:
+                    if hc_y < 15:
                         digit = '9'
-                    elif hc_y > 22:
+                    elif hc_y > 21:
                         digit = '6'
                     else:
                         digit = '0'
                 else:
-                    # 0 holes: 1, 2, 3, 5, 7
-                    if total_ink < 220:
+                    if total_ink < 200:
                         digit = '1'
                     else:
-                        top_row_ink = sum(bw[3])
-                        if top_row_ink > 14:
+                        top_row_ink = sum(bw[3]) + sum(bw[4])
+                        if top_row_ink > 25:
                             digit = '7'
                         else:
                             # Distinguish 2, 3, 5
-                            # Check bottom-left vs top-right
+                            # 2 has ink in bottom-left and top-right? No, 2 has bottom-left loop/line.
+                            # Let's check horizontal symmetry or specific region densities:
+                            # Region check:
+                            # 3 has right side heavy across all rows, left side indented in middle.
+                            # 5 has top bar, middle bar, bottom loop.
+                            # 2 has top curve, diagonal down-left, bottom line.
+                            
+                            left_mid = sum(sum(bw[y][:8]) for y in range(12, 22))
+                            right_mid = sum(sum(bw[y][16:]) for y in range(12, 22))
                             bot_left = sum(sum(bw[y][:10]) for y in range(24, 34))
                             top_right = sum(sum(bw[y][14:]) for y in range(2, 12))
-                            if bot_left > 30:
+                            
+                            if bot_left > 35 and left_mid < 20:
                                 digit = '2'
-                            elif top_right > 30:
+                            elif right_mid > 30 or top_right > 35:
                                 digit = '3'
                             else:
                                 digit = '5'
