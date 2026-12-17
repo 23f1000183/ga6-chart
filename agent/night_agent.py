@@ -310,32 +310,47 @@ def gemini_models():
     return _GEMINI_MODELS
 
 
-def chat(payload, timeout=120):
-    """POST an OpenAI-style chat request: Gemini models in turn (last working one first),
-    then AI Pipe. Returns the response JSON."""
+def chat(payload, timeout=60):
+    """POST an OpenAI-style chat request to all Gemini candidate models AT ONCE and return the
+    first successful answer (the free models are often overloaded or slow); AI Pipe is the
+    fallback. Returns the response JSON."""
     global _LAST_GOOD
+    import concurrent.futures as cf
     errors = []
-    providers = []
+
+    def call(name, url, key, model, t):
+        r = requests.post(url, timeout=t, headers={"Authorization": f"Bearer {key}"},
+                          json=dict(payload, model=model))
+        if not r.ok:
+            raise RuntimeError(f"{model} HTTP {r.status_code}: {r.text[:120]}")
+        return model, r.json()
+
     if GEMINI_KEY:
         models = gemini_models()
-        if _LAST_GOOD in models:
-            models = [_LAST_GOOD] + [m for m in models if m != _LAST_GOOD]
-        providers += [("Gemini", GEMINI_BASE + "/chat/completions", GEMINI_KEY, m) for m in models]
-    if AIPIPE:
-        providers.append(("AI Pipe", LLM_URL, AIPIPE, MODEL))
-    for name, url, key, model in providers:
+        pool = cf.ThreadPoolExecutor(max_workers=len(models))
+        futs = [pool.submit(call, "Gemini", GEMINI_BASE + "/chat/completions", GEMINI_KEY, m, timeout)
+                for m in models]
         try:
-            r = requests.post(url, timeout=timeout, headers={"Authorization": f"Bearer {key}"},
-                              json=dict(payload, model=model))
+            for f in cf.as_completed(futs, timeout=timeout + 5):
+                try:
+                    model, j = f.result()
+                except Exception as e:
+                    errors.append(str(e)[:150])
+                    continue
+                if model != _LAST_GOOD:
+                    _LAST_GOOD = model
+                    log("Using AI model", model)
+                pool.shutdown(wait=False, cancel_futures=True)
+                return j
+        except cf.TimeoutError:
+            errors.append(f"Gemini: no answer within {timeout}s")
+        pool.shutdown(wait=False, cancel_futures=True)
+        log("Gemini failed:", " | ".join(errors)[:400])
+    if AIPIPE:
+        try:
+            return call("AI Pipe", LLM_URL, AIPIPE, MODEL, timeout)[1]
         except Exception as e:
-            errors.append(f"{model}: {type(e).__name__}")
-            continue
-        if r.ok:
-            if name == "Gemini" and model != _LAST_GOOD:
-                _LAST_GOOD = model
-                log("Using AI model", model)
-            return r.json()
-        errors.append(f"{model} HTTP {r.status_code}: {r.text[:120]}")
+            errors.append(str(e)[:150])
     raise RuntimeError("All AI providers failed: " + " | ".join(errors))
 
 
