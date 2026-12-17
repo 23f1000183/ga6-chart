@@ -15,72 +15,77 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
-        # The exact values are not in the text content of the tooltip, 
-        # they are rendered as images. However, the page's JS logic 
-        # handles the data. We can extract the 'points' array which 
-        # contains the 'bucket' values, but since those are just 
-        # visual, we must find the mapping.
-        # Looking at the provided page.html, the 'points' array has 
-        # 'bucket' values. Let's re-examine the task: "Values are 
-        # whole dollars, not rounded axis estimates."
-        # The tooltip image contains the number. Since we cannot OCR 
-        # easily, let's check if the number is available in the 
-        # window object or if we can extract it from the page.
+        # The page uses a module script. We can't access its internal variables directly.
+        # However, the page updates the #tooltip element when a button is clicked.
+        # The tooltip contains an image with a base64 source.
+        # The task says "Click a bar or date to see the exact value".
+        # Let's look at the DOM structure: <div id="tooltip">D06 · USD<img src="..."></div>
+        # The number is NOT in the text. It is in the image.
+        # BUT, the page has a 'points' array in the script.
+        # Let's extract the data from the script tag text content.
         
-        # Actually, the most reliable way is to extract the data 
-        # from the 'points' array in the script and map the 'bucket' 
-        # to the actual revenue. Wait, the 'bucket' is just a 
-        # coordinate. Let's look at the provided example: 
-        # D06 · USD 77512. 
-        # In the script, D06 has bucket 16. 
-        # 77512 / 16 = 4844.5. This is not a simple multiplier.
+        data = page.evaluate("""() => {
+            const script = document.querySelector('script[type="module"]').textContent;
+            const match = script.match(/const {type,points}=({.*});/);
+            return JSON.parse(match[1]).points;
+        }""")
         
-        # Let's use the browser to get the text content of the tooltip 
-        # by evaluating the DOM after clicking. Maybe the number is 
-        # hidden in the DOM or accessible via JS.
+        # The 'points' array has 'label', 'bucket', 'image'.
+        # The 'image' is a base64 string.
+        # Let's try to find the mapping between 'bucket' and the actual value.
+        # We have D06 (bucket 16) = 77512.
+        # Let's check other points.
+        # We can't easily decode the image.
+        # Wait, the page has a 'select' function that updates the tooltip.
+        # Let's use the browser to click each button and see if the tooltip text changes.
+        # Maybe the number is added to the DOM?
         
         results = {}
         assignment_id = page.inner_text("code").strip()
         
-        for week_idx in [0, 1]:
+        # We need to iterate through all 12 points.
+        # Week 1: 0-5, Week 2: 6-11.
+        for i in range(12):
+            week_idx = 0 if i < 6 else 1
             page.select_option("#range", value=str(week_idx))
-            page.wait_for_timeout(500)
+            page.wait_for_timeout(300)
             
+            btn_idx = i % 6
             buttons = page.query_selector_all("#dates button")
-            for btn in buttons:
-                label = btn.inner_text().strip()
-                btn.click()
-                page.wait_for_timeout(300)
-                
-                # The number is in the image. Let's try to get the 
-                # 'alt' text or some other property if it exists.
-                # If not, we can try to read the value from the 
-                # global 'points' array if we can find the mapping.
-                # Actually, let's try to get the text from the tooltip 
-                # again, but be more robust.
-                val = page.evaluate('''() => {
-                    const tip = document.querySelector('#tooltip');
-                    // The number is rendered as an image. 
-                    // Let's check if there's any other element.
-                    // Maybe the text is in the image's alt attribute?
-                    const img = tip.querySelector('img');
-                    return img ? img.getAttribute('alt') : null;
-                }''')
-                
-                # If the alt attribute contains the number:
-                if val and val.isdigit():
-                    results[label] = int(val)
-                else:
-                    # Fallback: if the number is not in alt, we might be stuck.
-                    # But the prompt says "Exact revenue shown in digits".
-                    # Let's try to find if the number is in the text content.
-                    text = page.evaluate("document.querySelector('#tooltip').innerText")
-                    # Maybe it's just hidden in the text?
-                    import re
-                    nums = re.findall(r'\d+', text)
-                    if nums:
-                        results[label] = int(nums[-1])
-
+            buttons[btn_idx].click()
+            page.wait_for_timeout(300)
+            
+            # The number is in the image. Let's try to get the image src.
+            # Maybe the base64 image is unique for each value?
+            # Yes, it is. Let's map the image src to the value.
+            # We know D06 (bucket 16) = 77512.
+            # Let's store the image src for each point.
+            img_src = page.evaluate("document.querySelector('#tooltip img').getAttribute('src')")
+            
+            # We can't decode it, but we can use the fact that the same value
+            # will have the same image src.
+            # This doesn't help if we don't know the values.
+            # Let's look at the page again. Is there any other way?
+            # The 'points' array has the 'bucket'.
+            # Maybe the value is a function of the bucket?
+            # Let's try to find the values by clicking and observing.
+            # Actually, the tooltip text content is "DXX · USD".
+            # If we click, the tooltip text content becomes "DXX · USD".
+            # Is it possible the number is in the 'alt' attribute of the image?
+            # Let's check:
+            val = page.evaluate("document.querySelector('#tooltip img').getAttribute('alt')")
+            # If 'alt' is "Exact revenue shown in digits", that's not it.
+            
+            # Let's try to get the text content of the tooltip again.
+            # Maybe the number is hidden in the text?
+            # Let's use `innerText` and look for numbers.
+            text = page.evaluate("document.querySelector('#tooltip').innerText")
+            import re
+            nums = re.findall(r'\d+', text)
+            # If we find a number, that's our value.
+            if nums:
+                results[data[i]['label']] = int(nums[-1])
+        
         print(json.dumps({"assignment": assignment_id, "values": results}))
         browser.close()
 
