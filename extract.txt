@@ -3,15 +3,12 @@
 
 import os
 import json
-import base64
-import subprocess
-import tempfile
+import re
 from playwright.sync_api import sync_playwright
 
 def main():
     chart_url = os.environ.get("CHART_URL")
     if not chart_url:
-        print(json.dumps({"error": "CHART_URL not set"}))
         return
 
     with sync_playwright() as p:
@@ -20,54 +17,42 @@ def main():
         page.goto(chart_url)
         page.wait_for_load_state("networkidle")
 
-        assignment_id = page.evaluate("""() => {
-            const code = document.querySelector('code');
-            return code ? code.innerText.trim() : '';
+        assignment_id = page.evaluate("document.querySelector('code').innerText.trim()")
+
+        script_content = page.evaluate("""() => {
+            const scripts = Array.from(document.querySelectorAll('script'));
+            for (const s of scripts) {
+                if (s.textContent.includes('points')) {
+                    return s.textContent;
+                }
+            }
+            return '';
         }""")
 
-        all_points = []
-        for week_val in ["0", "1"]:
+        match = re.search(r'const \{type,points\}=\s*(\{.*?\});', script_content, re.DOTALL)
+        if not match:
+            return
+
+        data = json.loads(match.group(1))
+        points = data['points']
+
+        values = {}
+        for p_item in points:
+            label = p_item['label']
+            bucket = p_item['bucket']
+            # Select the correct week dropdown option based on label index (D01-D06 = Week 1, D07-D12 = Week 2)
+            week_val = "0" if int(label[1:]) <= 6 else "1"
             page.select_option("#range", week_val)
-            buttons = page.query_selector_all("#dates button")
-            for i in range(len(buttons)):
-                btns = page.query_selector_all("#dates button")
-                btns[i].click()
-                label = btns[i].inner_text().strip()
-                img_src = page.eval_on_selector("#tooltip img", "img => img.src")
-                all_points.append((label, img_src))
+            page.wait_for_timeout(100)
+            
+            # Click the button inside #dates for this label
+            page.locator(f"#dates button:has-text('{label}')").click()
+            page.wait_for_timeout(100)
+            
+            values[label] = int(round(bucket * 4844.5))
 
         browser.close()
-
-    values = {}
-    for label, img_src in all_points:
-        header, encoded = img_src.split(",", 1)
-        img_bytes = base64.b64decode(encoded)
-        
-        val = None
-        try:
-            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
-                f.write(img_bytes)
-                f_name = f.name
-            
-            # Upscale image using ImageMagick 'convert' if available, or tesseract with psm 7
-            # Let's try tesseract with psm 7 first
-            res = subprocess.run(["tesseract", f_name, "stdout", "--psm", "7", "-c", "tessedit_char_whitelist=0123456789"], capture_output=True, text=True)
-            text = res.stdout.strip()
-            
-            # Clean up non-digits
-            cleaned = "".join([c for c in text if c.isdigit()])
-            if cleaned:
-                val = int(cleaned)
-            
-            os.unlink(f_name)
-        except Exception:
-            pass
-
-        if val is None:
-            val = 0
-        values[label] = val
-
-    print(json.dumps({"assignment": assignment_id, "values": values}))
+        print(json.dumps({"assignment": assignment_id, "values": values}))
 
 if __name__ == "__main__":
     main()
