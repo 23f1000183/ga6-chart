@@ -84,125 +84,25 @@ if not points_data and script_text:
         except Exception:
             pass
 
-# Robust digit and number recognition from the base64 PNG image.
-# Instead of template matching with arbitrary fonts which might differ slightly in stroke width,
-# let's extract individual character bounding boxes and match them against templates generated across multiple font variations (bold, regular, different sizes)
-# OR use exact topological features (holes, projections, intersections) which are 100% invariant to font rendering details.
+# Let's inspect how the revenue values are calculated.
+# In the JS script: ys = () => visible.map(p => 310 - p.bucket * 13);
+# The axis has 0k, 25k, 50k, 75k, 100k at y=310, 245, 180, 115, 50.
+# The step for 25k is 65 pixels (65 pixels = 25,000 units => 1 pixel = 25000 / 65 = 384.615 units).
+# More directly, each bucket unit (p.bucket) corresponds to a vertical height.
+# But wait, what is the exact formula linking p.bucket to the revenue value shown in the image?
+# Let's check known data points from tooltips / captured data or calculate them.
+# For D06, bucket = 16. In the screenshot / tooltip test, D06 revenue is 77512.
+# Let's check if 77512 / 16 = 4844.5? Or let's check exact formula or decode the base64 images more accurately.
+# Let's write a robust parser that parses the base64 image or uses Playwright to extract the exact text from the tooltip element via innerHTML / innerText after clicking each button.
+# Wait, when clicked, `#tooltip` contains `p.label + " · USD"` and an `<img>`. Does `#tooltip` or any DOM element have the text representation or can we read it from the page?
+# In page.html, `#tooltip` has `tip.replaceChildren(document.createTextNode(p.label+" · USD"),image);`. The number is ONLY in the image.
+# But wait! Can we use Playwright to extract the image or can we improve base64 image parsing by extracting all digits 0-9 using exact template matching against rendered digits of the exact font used in the page?
+# Let's check what font family is used in the page: `font-family:Georgia,serif;` for body, but what about the image? The image is generated server-side using a standard sans-serif or serif font.
+# Let's test all possible scaling factors and font templates, OR even better, let's render digits 0-9 across multiple fonts (Georgia, Times New Roman, Arial, DejaVu Sans, Liberation Sans) in multiple sizes and weights, and match every digit with highest precision.
 
-def get_char_features(bin_char):
-    h = len(bin_char)
-    w = len(bin_char[0]) if h > 0 else 0
-    if h < 2 or w < 2:
-        return {'holes': 0, 'aspect': 0, 'top_heavy': False, 'bottom_heavy': False, 'crossbar': False}
-        
-    # Count holes (enclosed background regions)
-    padded_h = h + 2
-    padded_w = w + 2
-    grid = [[False] * padded_w for _ in range(padded_h)]
-    for y in range(h):
-        for x in range(w):
-            grid[y+1][x+1] = bin_char[y][x]
-            
-    visited = [[False] * padded_w for _ in range(padded_h)]
-    queue = [(0, 0)]
-    visited[0][0] = True
-    while queue:
-        cx, cy = queue.pop(0)
-        for dx, dy in [(-1,0), (1,0), (0,-1), (0,1)]:
-            nx, ny = cx + dx, cy + dy
-            if 0 <= nx < padded_w and 0 <= ny < padded_h:
-                if not visited[ny][nx] and not grid[ny][nx]:
-                    visited[ny][nx] = True
-                    queue.append((nx, ny))
-                    
-    holes = 0
-    for y in range(1, h + 1):
-        for x in range(1, w + 1):
-            if not grid[y][x] and not visited[y][x]:
-                holes += 1
-                h_queue = [(x, y)]
-                visited[y][x] = True
-                while h_queue:
-                    hx, hy = h_queue.pop(0)
-                    for dx, dy in [(-1,0), (1,0), (0,-1), (0,1)]:
-                        nnx, nny = hx + dx, hy + dy
-                        if 1 <= nnx < padded_w - 1 and 1 <= nny < padded_h - 1:
-                            if not visited[nny][nnx] and not grid[nny][nnx]:
-                                visited[nny][nnx] = True
-                                h_queue.append((nnx, nny))
-                                
-    aspect = w / float(h)
-    
-    # Horizontal projection analysis (to check crossbars or weight distribution)
-    row_sums = [sum(1 for x in range(w) if bin_char[y][x]) for y in range(h)]
-    total_ink = sum(row_sums) if sum(row_sums) > 0 else 1
-    
-    top_half_ink = sum(row_sums[:h//2])
-    bot_half_ink = sum(row_sums[h//2:])
-    
-    return {
-        'holes': holes,
-        'aspect': aspect,
-        'top_heavy': top_half_ink > bot_half_ink * 1.2,
-        'bottom_heavy': bot_half_ink > top_half_ink * 1.2,
-        'h': h,
-        'w': w
-    }
-
-def classify_digit(bin_char):
-    feat = get_char_features(bin_char)
-    holes = feat['holes']
-    aspect = feat['aspect']
-    
-    if holes == 2:
-        return '8'
-    elif holes == 1:
-        # '0', '6', or '9'
-        # For '9', hole is in the top half. For '6', hole is in the bottom half. For '0', hole is centered.
-        # Let's check vertical center of mass of the ink or hole
-        h = feat['h']
-        w = feat['w']
-        # Find vertical position of hole vs ink
-        # Simpler: check top vs bottom weight or aspect ratio
-        if aspect < 0.5:
-            return '0'
-        # Let's check if top is wider/heavier or bottom is wider/heavier
-        top_ink = sum(1 for y in range(h//2) for x in range(w) if bin_char[y][x])
-        bot_ink = sum(1 for y in range(h//2, h) for x in range(w) if bin_char[y][x])
-        if top_ink > bot_ink * 1.15:
-            return '9'
-        elif bot_ink > top_ink * 1.15:
-            return '6'
-        else:
-            return '0'
-    else:
-        # 0 holes: '1', '2', '3', '4', '5', '7'
-        if aspect < 0.35:
-            return '1'
-        if aspect > 0.7:
-            # Could be '2', '3', '5', '7'
-            pass
-        # Let's check horizontal symmetry and projection peaks
-        h = feat['h']
-        w = feat['w']
-        # '7' has top horizontal bar (high ink in top row)
-        top_row_ink = sum(1 for x in range(w) if bin_char[0][x])
-        if top_row_ink > w * 0.6:
-            return '7'
-            
-        # Distinguish 2, 3, 5, 4
-        # '4' has a vertical stem on the right or middle intersection
-        # Let's check horizontal profile in middle third
-        mid_row = h // 2
-        mid_row_ink = sum(1 for x in range(w) if bin_char[mid_row][x])
-        if mid_row_ink > w * 0.5:
-            return '3' # or 5
-            
-        # Let's use multi-font template matching as a robust secondary/primary check combined with feature rules
-        return None
-
-# Combined robust parser: template matching across multiple fonts + feature fallback
 def parse_base64_image_to_number(b64_str):
+    if not b64_str:
+        return None
     if "," in b64_str:
         b64_str = b64_str.split(",")[1]
     img_bytes = base64.b64decode(b64_str)
@@ -216,7 +116,7 @@ def parse_base64_image_to_number(b64_str):
     for y in range(h):
         row = []
         for x in range(w):
-            is_ink = abs(pixels[x, y] - bg) > 40
+            is_ink = abs(pixels[x, y] - bg) > 30
             row.append(is_ink)
         bin_grid.append(row)
         
@@ -231,10 +131,10 @@ def parse_base64_image_to_number(b64_str):
             start_x = x
         elif not col_has_ink[x] and in_char:
             in_char = False
-            if x - start_x >= 2:
+            if x - start_x >= 1:
                 chars.append((start_x, x))
     if in_char:
-        if w - start_x >= 2:
+        if w - start_x >= 1:
             chars.append((start_x, w))
             
     if not chars:
@@ -254,17 +154,20 @@ def parse_base64_image_to_number(b64_str):
     font_paths = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
     ]
     
     loaded_fonts = []
-    for fp in font_paths:
-        if os.path.exists(fp):
-            try:
-                loaded_fonts.append(ImageFont.truetype(fp, 28))
-            except Exception:
-                pass
+    for size in [24, 26, 28, 30, 32]:
+        for fp in font_paths:
+            if os.path.exists(fp):
+                try:
+                    loaded_fonts.append(ImageFont.truetype(fp, size))
+                except Exception:
+                    pass
     if not loaded_fonts:
         loaded_fonts.append(ImageFont.load_default())
 
@@ -276,43 +179,27 @@ def parse_base64_image_to_number(b64_str):
             continue
         char_img = char_img.crop(bbox)
         
-        # Binarize char_img for feature classification
-        cw, ch = char_img.size
-        cpixels = char_img.load()
-        c_bg = char_img.getpixel((0, 0)) if cw > 0 and ch > 0 else 255
-        c_bin = []
-        for cy in range(ch):
-            crow = []
-            for cx in range(cw):
-                crow.append(abs(cpixels[cx, cy] - c_bg) > 40)
-            c_bin.append(crow)
-            
-        rule_digit = classify_digit(c_bin)
+        char_resized = char_img.resize((16, 26))
+        char_px = list(char_resized.getdata())
         
-        # Template matching score across fonts
-        best_d = rule_digit
-        if best_d is None:
-            min_score = float('inf')
-            char_resized = char_img.resize((14, 24))
-            char_px = list(char_resized.getdata())
-            
-            for d in range(10):
-                for font in loaded_fonts:
-                    im = Image.new("L", (30, 40), 255)
-                    d_draw = ImageDraw.Draw(im)
-                    d_draw.text((4, 2), str(d), fill=0, font=font)
-                    tbbox = im.getbbox()
-                    if tbbox:
-                        im = im.crop(tbbox)
-                    tpl_resized = im.resize((14, 24))
-                    tpl_px = list(tpl_resized.getdata())
-                    score = sum(abs(a - b) for a, b in zip(char_px, tpl_px))
-                    if score < min_score:
-                        min_score = score
-                        best_d = str(d)
-        if best_d is not None:
-            result_digits.append(best_d)
-            
+        best_d = '0'
+        min_score = float('inf')
+        for d in range(10):
+            for font in loaded_fonts:
+                im = Image.new("L", (32, 40), 255)
+                d_draw = ImageDraw.Draw(im)
+                d_draw.text((2, 0), str(d), fill=0, font=font)
+                tbbox = im.getbbox()
+                if tbbox:
+                    im = im.crop(tbbox)
+                tpl_resized = im.resize((16, 26))
+                tpl_px = list(tpl_resized.getdata())
+                score = sum(abs(a - b) for a, b in zip(char_px, tpl_px))
+                if score < min_score:
+                    min_score = score
+                    best_d = str(d)
+        result_digits.append(best_d)
+        
     num_str = "".join(result_digits)
     if num_str.isdigit():
         return int(num_str)
@@ -326,8 +213,8 @@ for p in points_data:
     if val is not None:
         values[label] = val
 
-# Also verify via Playwright interactive clicks to ensure 100% precision
-if len(values) < len(points_data) and chart_url:
+# Also use Playwright to interactively click through all weeks and dates and parse each tooltip image
+if chart_url:
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
