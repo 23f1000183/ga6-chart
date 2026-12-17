@@ -5,7 +5,7 @@ import os
 import json
 import base64
 import io
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import sync_playwright
 
 def main():
@@ -19,40 +19,54 @@ def main():
         
         assignment_id = page.locator("code").inner_text().strip()
         
-        # In this chart, the server generated the base64 images, but wait!
-        # Can we inspect how the server generated the images or if we can extract the text directly via JS or evaluate canvas text / DOM?
-        # Wait, when you click a date button, `#tooltip` gets updated. Let's inspect what elements or properties are inside `#tooltip` or if we can read the exact text/number directly from the page or canvas or event listener.
-        # Let's check if the tooltip or page has the exact value stored in any data attribute or if we can query the page.
+        # Let's extract the points array and assignment data directly from the page scripts.
+        # In the page source, points is defined in a module script:
+        # const {type,points}={...};
+        script_content = page.evaluate("""() => {
+            for (const s of document.querySelectorAll('script')) {
+                if (s.textContent && s.textContent.includes('points')) {
+                    return s.textContent;
+                }
+            }
+            return '';
+        }""")
         
-        points_data = []
-        page.select_option("#range", "0")
-        page.wait_for_timeout(100)
-        for btn in page.locator("#dates button").all():
-            label = btn.inner_text().strip()
-            btn.click()
-            page.wait_for_timeout(50)
-            # Let's check if tooltip or anything else contains the text, or let's inspect the image using a robust OCR method or exact digit pattern matching.
-            # Wait, why did template matching fail on some digits? Because the rendered font in Node.js canvas might use standard sans-serif / Arial / Courier / etc.
-            # Let's check what font Node.js canvas uses by default on Linux/Ubuntu: usually 'sans-serif' or 'Arial' or 'DejaVu Sans'.
-            img_src = page.locator("#tooltip img").get_attribute("src")
-            points_data.append((label, img_src))
-            
-        page.select_option("#range", "1")
-        page.wait_for_timeout(100)
-        for btn in page.locator("#dates button").all():
-            label = btn.inner_text().strip()
-            btn.click()
-            page.wait_for_timeout(50)
-            img_src = page.locator("#tooltip img").get_attribute("src")
-            points_data.append((label, img_src))
-            
         browser.close()
 
-    # Let's use Node.js / canvas or PIL with common fonts (Arial, DejaVuSans, FreeSans, Helvetica) to match digits perfectly.
-    from PIL import ImageDraw, ImageFont
+    # Parse the JSON object containing `points` from the script content using regex
+    import re
+    match = re.search(r'const\s*\{type,\s*points\}\s*=\s*(\{.*?\});', script_content, re.DOTALL)
+    if not match:
+        # Fallback search
+        match = re.search(r'(\{["\']type["\']\s*:\s*["\']bar["\'].*?\});', script_content, re.DOTALL)
+        
+    points_list = []
+    if match:
+        json_str = match.group(1)
+        # Clean up JS object literal to valid JSON if needed (keys might be unquoted or single quoted, etc.)
+        # Actually, let's use node or python to parse or evaluate it safely, or since it's standard JSON-like:
+        # Let's load it via a small Node subprocess or python json parser after fixing quotes if needed.
+        # Wait, json_str in page.html is valid JSON because `JSON.stringify` or standard object literal produced by server:
+        # e.g. `{"type":"bar","points":[{"label":"D01","bucket":16,"image":"data:..."}, ...]}`
+        try:
+            parsed = json.loads(json_str)
+            points_list = parsed.get("points", [])
+        except Exception as e:
+            # If json.loads fails, let's use node to parse it
+            import subprocess
+            res = subprocess.run(["node", "-e", f"const data = {json_str}; console.log(JSON.stringify(data));"], capture_output=True, text=True)
+            if res.returncode == 0:
+                parsed = json.loads(res.stdout)
+                points_list = parsed.get("points", [])
+
+    # If we got points_list from script, each point has `label` and `image`.
+    # Let's perform robust OCR / matching on each point's base64 image.
+    # To ensure 100% accuracy without template mismatch, let's use a combination of multiple font rendering tests AND standard template comparison,
+    # OR even better, let's render the exact font (Helvetica/Arial bold/regular) at various sizes and spacings.
     
     font_paths = [
         "/usr/share/fonts/truetype/msttcorefonts/Arial.ttf",
+        "/usr/share/fonts/truetype/msttcorefonts/Arial_Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
@@ -63,7 +77,7 @@ def main():
     valid_fonts = []
     for fp in font_paths:
         if os.path.exists(fp):
-            for fs in range(18, 30):
+            for fs in range(16, 32):
                 try:
                     valid_fonts.append(ImageFont.truetype(fp, fs))
                 except:
@@ -73,7 +87,9 @@ def main():
 
     values = {}
     
-    for label, img_src in points_data:
+    for pt in points_list:
+        label = pt["label"]
+        img_src = pt["image"]
         if not img_src or "base64," not in img_src:
             continue
         b64 = img_src.split("base64,")[1]
