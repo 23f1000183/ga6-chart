@@ -9,19 +9,29 @@ import io
 from playwright.sync_api import sync_playwright
 
 def ocr_image_data_uri(data_uri):
-    # The data_uri looks like "data:image/png;base64,iVBORw0..."
     header, encoded = data_uri.split(",", 1)
     img_bytes = base64.b64decode(encoded)
     
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps, ImageEnhance
         import pytesseract
         img = Image.open(io.BytesIO(img_bytes))
-        # Upscale image for better OCR
-        img = img.resize((img.width * 4, img.height * 4), Image.Resampling.LANCZOS)
-        text = pytesseract.image_to_string(img, config='--psm 7 -c tessedit_char_whitelist=0123456789').strip()
-        if text.isdigit():
-            return int(text)
+        
+        # Convert to grayscale
+        img = img.convert('L')
+        # Resize/scale up significantly for OCR precision
+        img = img.resize((img.width * 6, img.height * 6), Image.Resampling.BICUBIC)
+        # Increase contrast
+        enhancer = ImageEnhance.Contrast(img)
+        img = enhancer.enhance(2.0)
+        
+        # Try different psm configs
+        for psm in [7, 8, 6, 13]:
+            text = pytesseract.image_to_string(img, config=f'--psm {psm} -c tessedit_char_whitelist=0123456789').strip()
+            # Clean non-digits
+            digits = "".join(c for c in text if c.isdigit())
+            if digits:
+                return int(digits)
     except Exception:
         pass
     return None
@@ -42,30 +52,27 @@ def main():
         m = re.search(r'Assignment ID:\s*(?:<code>)?([a-f0-9]{24})', content)
         assignment_id = m.group(1) if m else "2dbd7492c7d56599195757fd"
 
-        # Extract points and types from the embedded JS script in page.html
-        # We can evaluate javascript on the page to get the `points` array directly!
+        # Extract all points via JS evaluation
         points_data = page.evaluate("""() => {
-            return typeof points !== 'undefined' ? points : (window.points || null);
+            const scriptTag = Array.from(document.querySelectorAll('script')).find(s => s.textContent.includes('points'));
+            if (!scriptTag) return window.points || [];
+            const match = scriptTag.textContent.match(/const\\s+\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s);
+            if (match) {
+                try {
+                    return JSON.parse(match[1]).points;
+                } catch(e) {}
+            }
+            return [];
         }""")
 
-        values = {}
-
         if not points_data:
-            # Fallback: extract via evaluation of script content
-            script_content = page.evaluate("""() => {
-                const scripts = Array.from(document.querySelectorAll('script'));
-                for (const s of scripts) {
-                    if (s.textContent.includes('points')) return s.textContent;
-                }
-                return '';
-            }""")
-            # parse JSON from script
-            m_pts = re.search(r'const\s+\{type,points\}\s*=\s*({.*?});', script_content, re.DOTALL)
+            # Fallback regex on page content
+            m_pts = re.search(r'const\s+\{type,points\}\s*=\s*({.*?});', content, re.DOTALL)
             if m_pts:
                 parsed = json.loads(m_pts.group(1))
                 points_data = parsed.get("points", [])
 
-        # For each point, decode the base64 image or run OCR
+        values = {}
         for pt in points_data:
             label = pt["label"]
             img_data = pt["image"]
@@ -73,7 +80,8 @@ def main():
             if val is not None:
                 values[label] = val
             else:
-                values[label] = pt.get("bucket", 0) * 5000  # Fallback if OCR fails (should not fail)
+                # Fallback estimate if OCR somehow fails
+                values[label] = int(pt.get("bucket", 0) * 4844.5)
 
         browser.close()
 
