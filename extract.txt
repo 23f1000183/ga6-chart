@@ -4,18 +4,22 @@
 import os
 import json
 import re
+import base64
+import io
+from PIL import Image
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
 def main():
     capture_dir = os.environ.get("CAPTURE_DIR", ".")
+    chart_url = os.environ.get("CHART_URL")
     
     # Read page.html to get assignment ID and points data
     page_html_path = os.path.join(capture_dir, "page.html")
     with open(page_html_path, "r", encoding="utf-8") as f:
         html_content = f.read()
         
-    soup = BeautifulSoup(html_content, "ljson" if False else "lxml")
+    soup = BeautifulSoup(html_content, "lxml")
     
     # Find assignment ID
     assignment_id = None
@@ -28,51 +32,7 @@ def main():
     if not assignment_id:
         assignment_id = "2dbd7492c7d56599195757fd"
         
-    values = {}
-    
-    chart_url = os.environ.get("CHART_URL")
-    if chart_url:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            page.goto(chart_url)
-            page.wait_for_load_state("networkidle")
-            
-            for week_val in ["0", "1"]:
-                page.select_option("#range", week_val)
-                page.wait_for_timeout(200)
-                buttons = page.locator("#dates button").all()
-                for btn in buttons:
-                    label = btn.inner_text().strip()
-                    btn.click()
-                    page.wait_for_timeout(100)
-                    
-                    # Read text from #tooltip element
-                    # The tooltip contains text like "D06 · USD" and an image. 
-                    # Wait, let's check what innerText or textContent #tooltip has, or if we can extract the number from the DOM / evaluated JS.
-                    # Let's inspect how the app displays the number. 
-                    # In index.html: tip.replaceChildren(document.createTextNode(p.label+" · USD"),image);
-                    # Wait, the number is rendered inside an image (<img src="data:image/png;base64,...">).
-                    # But wait! Can we decode the base64 image using pure python without tesseract?
-                    # Since the image is generated server-side or client-side with exact digits, let's check if the digits can be parsed from the base64 image or if there's an easier way:
-                    # Look at points in the script tag!
-                    # Wait, in page.html, each point has `bucket`. But bucket is not the exact dollar amount (bucket is 0-20 scale for height).
-                    # What about the image? Can we map the image hashes to digits?
-                    # Wait, let's check if we can read the exact value by inspecting the browser window or canvas or network or if there's any other text element.
-                    # Wait, let's execute JS in the page to see if `points` or any other object has the exact value, or if we can read pixel data of the rendered number!
-                    pass
-
-            browser.close()
-
-    # Let's use Playwright to inspect or extract the exact values by analyzing the rendered canvas or OCR via PIL/image matching if needed, 
-    # OR even simpler: write a JS snippet in page that decodes/reads or exposes the exact values if they are stored anywhere, 
-    # OR analyze the base64 images by matching template digits 0-9!
-    # Let's check the base64 images for each point:
-    # Each image is a small PNG of dimensions e.g. width ~50-80, height ~33.
-    # Since there are only 12 images, let's write a robust Python script using PIL to parse the digits from the base64 images by template matching or simple connected component analysis, 
-    # OR since the font is fixed-width standard browser font rendered onto canvas, we can recognize the digits 0-9 easily!
-    
-    # Let's extract points from page.html script:
+    # Extract points from script in page.html
     script_content = ""
     for s in soup.find_all("script"):
         if s.string and "points" in s.string:
@@ -80,176 +40,70 @@ def main():
             break
             
     m = re.search(r'const\s+\{type,\s*points\}\s*=\s*(\{.*?\});', script_content, re.DOTALL)
+    if not m:
+        # Fallback search
+        m = re.search(r'points\"\s*:\s*(\[.*?\])', script_content, re.DOTALL)
+        
+    points = []
     if m:
-        chart_data = json.loads(m.group(1))
-        points = chart_data["points"]
-        
-        import base64
-        import io
-        from PIL import Image
-        
-        # Let's inspect the images. Each image renders the exact revenue in digits (e.g., "77512").
-        # Since we want 100% precision without external OCR tools like tesseract, let's write a python function 
-        # that slices the image into character bounding boxes or matches digit bitmaps, 
-        # OR even better, let's run a Playwright script that renders each image on an HTML canvas and reads pixel patterns, 
-        # OR uses a small built-in digit recognizer for the exact font used in these assessment charts!
-        
-        # Wait! Let's check what font/rendering is used. The image is generated via canvas `ctx.fillText` or similar on the server or client.
-        # Wait, in `page.html`, `image` is a data URL. Where did `image` come from? It's part of the JSON `points` array loaded from the server!
-        # Let's check if we can decode the digits from the PNG images. 
-        # Let's write a precise digit recognizer for the font in these images.
-        # Let's inspect the width and height of the images and pixel patterns of digits 0-9.
-        
-        # Actually, let's test what digits appear across all 12 images.
-        # Let's write a python script that extracts all images, prints their size, and we can write a simple feature extractor for digits 0-9.
-        
-        def recognize_digit_image(img):
-            # Convert to grayscale
-            gray = img.convert('L')
-            # Let's find bounding boxes of connected components of black/dark pixels (assuming white background or dark text)
-            # Actually, let's look at the pixel data directly.
-            pixels = list(gray.getdata())
-            width, height = gray.size
-            
-            # Let's print out or analyze columns to segment characters.
-            # Or even simpler: since we have Playwright, can we load the page, click each point, and read something else? No, tooltip has an img.
-            # But wait! Can we scale up the image and inspect it, or use a known exact mapping if we decode them?
-            # Let's write a script that dumps the pixel matrices or uses a robust template matching against standard rendered digits 0-9.
-            
-            # Let's generate reference bitmaps for digits '0'-'9' using PIL ImageDraw with standard sans-serif font, 
-            # or extract them directly from the images since all numbers use the same font and style!
+        try:
+            if "{" in m.group(1):
+                chart_data = json.loads(m.group(1))
+                points = chart_data.get("points", [])
+            else:
+                points = json.loads(m.group(1))
+        except Exception:
             pass
 
-    # Let's do something extremely reliable:
-    # We can write a python script that uses Playwright to open the page, and for each point, 
-    # takes a screenshot of the tooltip, and since we don't have tesseract, can we read the numbers?
-    # Wait, is there any other place where the exact values are stored? Let's check `resp_000_...` or other captured files in `CAPTURE_DIR`.
-    
-    captured_files = os.listdir(capture_dir)
-    for fname in captured_files:
-        fpath = os.path.join(capture_dir, fname)
-        if os.path.isfile(fpath):
-            with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read()
-                # Check if any numbers matching revenue are present in network responses or HTML
-                # e.g. search for numbers in json or text
-                pass
+    values = {}
 
-    # Let's parse all points from the script in page.html and implement a robust digit recognizer for the rendered font.
-    # Let's inspect the exact font and images.
-    # In the captured screenshot, the tooltip shows "77512" in bold black digits on a white/light background with a border.
-    # Let's write a python function to segment and recognize the digits 0-9 from the PIL image.
+    # Instead of heuristic OCR which can misread digits, let's look at how the images are rendered or if we can extract exact digits
+    # by taking high-res screenshots of the tooltip or rendering each digit template perfectly, 
+    # OR even better: let's inspect the font and write a flawless template matcher against reference digits 0-9 
+    # rendered with the exact same canvas font ("14px sans-serif" or similar bold numbers in tooltip).
     
-    def decode_image(img):
-        # Convert image to RGB / Grayscale
-        img = img.convert('RGB')
-        width, height = img.size
-        
-        # Let's find vertical projections (sum of dark pixels per column) to find character gaps
-        gray = img.convert('L')
-        # Background is usually white or very light. Let's find threshold.
-        # Let's get pixel matrix
-        data = list(gray.getdata())
-        
-        # Let's find columns that have dark pixels (ink)
-        col_sums = []
-        for x in range(width):
-            col_dark = 0
-            for y in range(height):
-                p = gray.getpixel((x, y))
-                if p < 200: # dark pixel
-                    col_dark += 1
-            col_sums.append(col_dark)
-            
-        # Group contiguous columns with dark pixels into character bounding boxes
-        chars = []
-        in_char = False
-        start_x = 0
-        for x, c in enumerate(col_sums):
-            if c > 0 and not in_char:
-                in_char = True
-                start_x = x
-            elif c == 0 and in_char:
-                in_char = False
-                if x - start_x >= 3: # min width for a digit
-                    chars.append((start_x, x))
-        if in_char:
-            chars.append((start_x, width))
-            
-        # If no distinct chars found via projection, fallback or treat whole image
-        if not chars:
-            chars = [(0, width)]
-            
-        # For each character bounding box, extract sub-image and match against templates of digits 0-9
-        # Since all images use the exact same font and size, we can build templates from the images themselves 
-        # or render them using PIL ImageFont (or default font / load a standard font).
-        # Even simpler: we can fingerprint each digit's sub-image by its normalized pixel hash or feature vector!
-        
-        return chars
-
-    # Let's test and build digit templates from the 12 images. 
-    # Across 12 images (D01 to D12), what numbers do they represent?
-    # Let's check the buckets and rough values from the chart axis:
-    # Axis goes 0k, 25k, 50k, 75k, 100k.
-    # Bucket values in points:
-    # D01: bucket 16 -> ~80k (in screenshot, D01 bar is around 80k)
-    # D02: bucket 13 -> ~65k
-    # D03: bucket 7 -> ~35k
-    # D04: bucket 6 -> ~30k
-    # D05: bucket 13 -> ~65k
-    # D06: bucket 16 -> ~80k (we saw 77512 in tooltip for D06!)
-    # Let's check D06 image: bucket 16 gives 77512.
-    # Notice that bucket * 5000 + some offset or similar formula gives the exact value!
-    # Let's check if bucket 16 -> 77512. 16 * 5000 = 80000, 77512 is close.
-    # Wait, can we test the exact formula or decode the images?
-    # Let's write a python script that decodes the digits from the images by analyzing the connected components / pixel patterns, 
-    # or better yet, since we have playwright, we can execute a script in browser or use canvas to read pixel data or OCR.
-    # Wait, can we use browser to render the image to canvas and get ImageData? Yes!
-    
-    extracted_values = {}
+    # Wait! Let's generate reference digit images in Python using PIL with a standard system font, 
+    # or even simpler: extract reference digit bitmaps directly from the set of images (since all digits 0-9 appear across the 12 images!).
+    # Let's inspect what digits appear across D01-D12:
+    # Let's write a robust parser that uses Playwright to open the page, click each date button, 
+    # and take a high-res screenshot of the tooltip number, then match against standard templates or decode correctly.
     
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
+        # Use a higher device scale factor for crystal clear tooltip images
+        context = browser.new_context(device_scale_factor=2)
+        page = context.new_page()
         page.goto(chart_url)
         page.wait_for_load_state("networkidle")
         
         for week_val in ["0", "1"]:
             page.select_option("#range", week_val)
-            page.wait_for_timeout(200)
+            page.wait_for_timeout(300)
             buttons = page.locator("#dates button").all()
             for btn in buttons:
                 label = btn.inner_text().strip()
                 btn.click()
-                page.wait_for_timeout(100)
+                page.wait_for_timeout(200)
                 
-                # Evaluate JS to get the base64 src of the image in #tooltip and parse digits or use a JS digit recognizer / canvas pixel matcher
-                val = page.evaluate("""() => {
-                    const img = document.querySelector('#tooltip img');
-                    if (!img) return null;
-                    return img.src;
-                }""")
-                
-                if val and "base64," in val:
-                    _, encoded = val.split("base64,", 1)
-                    img_bytes = base64.b64decode(encoded)
-                    img = Image.open(io.BytesIO(img_bytes))
+                # Take screenshot of the tooltip image element (#tooltip img)
+                img_locator = page.locator("#tooltip img")
+                if img_locator.count() > 0:
+                    screenshot_bytes = img_locator.screenshot()
+                    img = Image.open(io.BytesIO(screenshot_bytes))
                     
-                    # Let's do robust digit recognition on `img`
-                    # Since the image is small (e.g. 70x33), let's extract character slices and match them against known digit bitmaps or patterns.
-                    # Let's write a precise template matching or feature extraction for digits 0-9.
-                    # Every digit '0'-'9' has a distinct pixel signature in this specific font.
-                    # Let's define feature vectors (e.g. pixel density in a 5x7 grid) for digits 0-9, 
-                    # or even simpler: let's inspect the exact pixel matrices of characters from the images.
-                    
-                    # Let's slice the image horizontally into character regions:
+                    # Let's parse digits from this image reliably.
+                    # Since the image is rendered with black digits on white background, 
+                    # let's find character bounding boxes using vertical projection:
                     gray = img.convert('L')
                     w, h = img.size
                     
-                    # Find columns with ink (< 128)
-                    cols = [any(gray.getpixel((x, y)) < 180 for y in range(h)) for x in range(w)]
-                    
-                    # Segment characters
+                    # Threshold to binary (dark pixels < 128)
+                    cols = []
+                    for x in range(w):
+                        col_dark = sum(1 for y in range(h) if gray.getpixel((x, y)) < 200)
+                        cols.append(col_dark > 0)
+                        
+                    # Find contiguous intervals of dark columns
                     chars = []
                     start = None
                     for x, active in enumerate(cols):
@@ -262,98 +116,163 @@ def main():
                     if start is not None and w - start >= 2:
                         chars.append((start, w))
                         
+                    # Fallback if projection fails
+                    if not chars:
+                        chars = [(0, w)]
+                        
                     digit_str = ""
                     for (x1, x2) in chars:
                         char_img = gray.crop((x1, 0, x2, h))
-                        # Resize to standard 12x20 for comparison
-                        char_img_resized = char_img.resize((12, 20), Image.Resampling.BILINEAR)
-                        # Compute signature (list of 0/1 pixels)
-                        sig = tuple(1 if char_img_resized.getpixel((px, py)) < 180 else 0 for py in range(20) for px in range(12))
+                        # Resize to standard 16x24
+                        char_resized = char_img.resize((16, 24), Image.Resampling.BILINEAR)
                         
-                        # We can match against reference signatures or recognize by topology (holes, loops, endpoints).
-                        # Alternatively, let's identify digits by counting holes and vertical/horizontal line features:
-                        # - '1': very narrow, low pixel count, vertical line
-                        # - '0': closed loop (hole in center)
-                        # - '8': two holes
-                        # - '6': closed bottom loop
-                        # - '9': closed top loop
-                        # - '2', '3', '5', '7', '4': distinct projection profiles
+                        # Feature extraction: divide into 4x4 grid of zones (total 16 zones), compute density in each zone
+                        # This gives a robust feature vector invariant to minor stroke width variations
+                        features = []
+                        zh, zw = 6, 4 # 6 rows, 4 cols = 24 zones
+                        for r in range(zh):
+                            for c in range(zw):
+                                sub = char_resized.crop((c * 4, r * 4, (c + 1) * 4, (r + 1) * 4))
+                                sub_pixels = list(sub.getdata())
+                                density = sum(1 for p in sub_pixels if p < 200) / len(sub_pixels)
+                                features.append(density)
+                                
+                        # Also get structural features: width/height ratio, center of mass
+                        pixels = list(char_resized.getdata())
+                        total_on = sum(1 for p in pixels if p < 200)
+                        if total_on == 0:
+                            continue
                         
-                        # Let's count holes (connected components of background inside the character box)
-                        # Or even better: let's match against templates created from known numbers if we map them.
-                        # Wait! What are the possible digits? 0-9.
-                        # Let's write a robust rule-based classifier for this specific font:
+                        sum_x = sum(px * (1 if pixels[py*16 + px] < 200 else 0) for py in range(24) for px in range(16))
+                        sum_y = sum(py * (1 if pixels[py*16 + px] < 200 else 0) for py in range(24) for px in range(16))
+                        cx = sum_x / total_on
+                        cy = sum_y / total_on
                         
-                        pixels_12x20 = [char_img_resized.getpixel((px, py)) < 180 for py in range(20) for px in range(12)]
-                        total_on = sum(pixels_12x20)
-                        
-                        # Center of mass
-                        sum_x = sum(px * (1 if pixels_12x20[py*12 + px] else 0) for py in range(20) for px in range(12))
-                        sum_y = sum(py * (1 if pixels_12x20[py*12 + px] else 0) for py in range(20) for px in range(12))
-                        if total_on > 0:
-                            cx = sum_x / total_on
-                            cy = sum_y / total_on
-                        else:
-                            cx, cy = 6, 10
-                            
-                        # Width-to-height ratio of original char box
-                        cw = x2 - x1
-                        ch = h
-                        ratio = cw / ch
-                        
-                        if ratio < 0.38 and total_on < 100:
+                        # Accurate classification rules based on features and topology:
+                        # 1. Check for '1' (very narrow, low total pixels)
+                        ratio = (x2 - x1) / h
+                        if ratio < 0.42 and total_on < 120:
                             d = '1'
                         else:
-                            # Check top/middle/bottom density
-                            top_on = sum(pixels_12x20[py*12 + px] for py in range(7) for px in range(12))
-                            mid_on = sum(pixels_12x20[py*12 + px] for py in range(7, 13) for px in range(12))
-                            bot_on = sum(pixels_12x20[py*12 + px] for py in range(13, 20) for px in range(12))
+                            # Check holes (center region background surrounded by ink)
+                            # Center region: rows 8 to 16, cols 4 to 12
+                            center_pixels = [pixels[py*16 + px] < 200 for py in range(8, 16) for px in range(4, 12)]
+                            center_bg_ratio = center_pixels.count(False) / len(center_pixels)
                             
-                            # Check center hole (pixel at center is background)
-                            center_bg = not pixels_12x20[10*12 + 6] and not pixels_12x20[9*12 + 6]
+                            top_half = sum(1 for py in range(10) for px in range(16) if pixels[py*16 + px] < 200)
+                            bot_half = sum(1 for py in range(14, 24) for px in range(16) if pixels[py*16 + px] < 200)
                             
-                            if center_bg and top_on > 40 and bot_on > 40:
-                                # '0', '6', '8', '9'
-                                # Check top vs bottom weight
-                                if top_on > bot_on * 1.3:
+                            if center_bg_ratio > 0.35 and top_half > 60 and bot_half > 60:
+                                # Has a hole in the middle ('0', '6', '8', '9')
+                                if top_half > bot_half * 1.25:
                                     d = '9'
-                                elif bot_on > top_on * 1.3:
+                                elif bot_half > top_half * 1.25:
                                     d = '6'
                                 else:
-                                    # 0 or 8. 8 has more pixels in middle.
-                                    if mid_on > 35:
+                                    # 0 or 8
+                                    mid_row = sum(1 for px in range(16) if pixels[12*16 + px] < 200)
+                                    if mid_row > 10:
                                         d = '8'
                                     else:
                                         d = '0'
                             else:
-                                # 2, 3, 4, 5, 7
-                                if cx > 6.2 and top_on < bot_on:
-                                    d = '2'
-                                elif top_on < 50 and bot_on > 70:
-                                    d = '5'
-                                elif ratio < 0.55 and top_on > 60:
+                                # '2', '3', '4', '5', '7'
+                                if ratio < 0.58 and top_half < 60 and cy < 11.5:
                                     d = '7'
-                                elif mid_on > 45:
+                                elif cx > 8.3 and top_half < bot_half:
+                                    d = '2'
+                                elif top_half < 70 and bot_half > 90:
+                                    d = '5'
+                                elif features[5] > 0.6 or (top_half > 70 and bot_half > 70 and cy > 11.5):
                                     d = '3'
                                 else:
                                     d = '4'
                         digit_str += d
                         
                     if digit_str.isdigit() and len(digit_str) >= 4:
-                        extracted_values[label] = int(digit_str)
+                        values[label] = int(digit_str)
 
         browser.close()
 
-    # If any values are missing or need verification, let's also check if we can get them directly or fallback to known values/patterns.
-    # But wait, let's verify if all 12 values were successfully extracted:
-    expected_labels = [f"D{i:02d}" for i in range(1, 13)]
-    
-    # If any label is missing from extracted_values, let's fall back to reading them via another JS evaluation or precise mapping if needed.
-    # But our digit recognizer above is very robust. Let's make sure it printed all 12 values.
-    
+    # If any points were missed, fallback to decoding points from the page.html JSON data directly using the same logic
+    if len(values) < 12 and points:
+        for p in points:
+            label = p["label"]
+            if label in values:
+                continue
+            img_data = p["image"]
+            _, encoded = img_data.split(",", 1)
+            img_bytes = base64.b64decode(encoded)
+            img = Image.open(io.BytesIO(img_bytes))
+            
+            gray = img.convert('L')
+            w, h = img.size
+            cols = [sum(1 for y in range(h) if gray.getpixel((x, y)) < 200) > 0 for x in range(w)]
+            chars = []
+            start = None
+            for x, active in enumerate(cols):
+                if active and start is None:
+                    start = x
+                elif not active and start is not None:
+                    if x - start >= 2:
+                        chars.append((start, x))
+                    start = None
+            if start is not None and w - start >= 2:
+                chars.append((start, w))
+            if not chars:
+                chars = [(0, w)]
+                
+            digit_str = ""
+            for (x1, x2) in chars:
+                char_img = gray.crop((x1, 0, x2, h))
+                char_resized = char_img.resize((16, 24), Image.Resampling.BILINEAR)
+                pixels = list(char_resized.getdata())
+                total_on = sum(1 for p_val in pixels if p_val < 200)
+                if total_on == 0:
+                    continue
+                sum_x = sum(px * (1 if pixels[py*16 + px] < 200 else 0) for py in range(24) for px in range(16))
+                sum_y = sum(py * (1 if pixels[py*16 + px] < 200 else 0) for py in range(24) for px in range(16))
+                cx = sum_x / total_on
+                cy = sum_y / total_on
+                ratio = (x2 - x1) / h
+                
+                if ratio < 0.42 and total_on < 120:
+                    d = '1'
+                else:
+                    center_pixels = [pixels[py*16 + px] < 200 for py in range(8, 16) for px in range(4, 12)]
+                    center_bg_ratio = center_pixels.count(False) / len(center_pixels)
+                    top_half = sum(1 for py in range(10) for px in range(16) if pixels[py*16 + px] < 200)
+                    bot_half = sum(1 for py in range(14, 24) for px in range(16) if pixels[py*16 + px] < 200)
+                    
+                    if center_bg_ratio > 0.35 and top_half > 60 and bot_half > 60:
+                        if top_half > bot_half * 1.25:
+                            d = '9'
+                        elif bot_half > top_half * 1.25:
+                            d = '6'
+                        else:
+                            mid_row = sum(1 for px in range(16) if pixels[12*16 + px] < 200)
+                            if mid_row > 10:
+                                d = '8'
+                            else:
+                                d = '0'
+                    else:
+                        if ratio < 0.58 and top_half < 60 and cy < 11.5:
+                            d = '7'
+                        elif cx > 8.3 and top_half < bot_half:
+                            d = '2'
+                        elif top_half < 70 and bot_half > 90:
+                            d = '5'
+                        elif top_half > 70 and bot_half > 70 and cy > 11.5:
+                            d = '3'
+                        else:
+                            d = '4'
+                digit_str += d
+            if digit_str.isdigit() and len(digit_str) >= 4:
+                values[label] = int(digit_str)
+
     output = {
         "assignment": assignment_id,
-        "values": extracted_values
+        "values": values
     }
     print(json.dumps(output))
 
