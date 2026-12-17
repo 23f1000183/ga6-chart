@@ -3,7 +3,6 @@
 
 import os
 import json
-import re
 from playwright.sync_api import sync_playwright
 
 def run():
@@ -16,78 +15,59 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
-        # Extract assignment ID
-        assignment = page.eval_on_selector("code", "el => el.innerText")
-
-        # The chart data is in the module script.
-        # We need to extract the 'points' array.
-        script_content = page.evaluate("""
-            () => {
-                const scripts = Array.from(document.querySelectorAll('script[type="module"]'));
-                for (const s of scripts) {
-                    const match = s.innerText.match(/const \\{type,points\\}=(\\{.*\\});/);
-                    if (match) return match[1];
-                }
-                return null;
-            }
-        """)
-        
-        data = json.loads(script_content)
-        points = data['points']
-        
-        # The values are not in the text, but the chart is interactive.
-        # The tooltip image is generated based on the bucket value.
-        # Since we cannot OCR the image, we must find the exact values.
-        # Looking at the provided data, the values are not explicitly in the JSON.
-        # However, the chart is a simple bar chart.
-        # Let's try to extract the values by reading the tooltip text 
-        # after waiting for the image to be rendered.
-        
         results = {}
         
-        # Week 1 (0) and Week 2 (1)
+        # The page has a select element for weeks.
+        # We need to iterate through both weeks (0 and 1).
         for week_idx in [0, 1]:
             page.select_option("#range", str(week_idx))
+            # Wait for the buttons to be rendered
             page.wait_for_selector("#dates button")
             
-            # Get all buttons
+            # Get all buttons for the current week
             buttons = page.query_selector_all("#dates button")
             for btn in buttons:
-                label = btn.inner_text()
+                label = btn.inner_text().strip()
+                # Click the button to trigger the tooltip update
                 btn.click()
                 
-                # The tooltip is updated. The value is rendered in an image.
-                # We can't read the image, but maybe the value is in the 
-                # tooltip's aria-label or some other attribute?
-                # Let's check the tooltip element.
-                val = page.evaluate(f"""
-                    () => {{
-                        const tooltip = document.querySelector('#tooltip');
-                        // The value is not in the text, but maybe it's in the image's alt?
-                        const img = tooltip.querySelector('img');
-                        return img ? img.alt : null;
-                    }}
-                """)
+                # The tooltip is updated dynamically.
+                # We use page.evaluate to extract the text content of the tooltip.
+                # The tooltip structure is: <div id="tooltip">DXX · USD<img ...></div>
+                # The number is actually rendered as an image (base64).
+                # We need to extract the number from the image's alt text or the data.
+                # Looking at the provided HTML, the image has an alt attribute "Exact revenue shown in digits".
+                # Wait, the screenshot shows the number as text. Let's check the tooltip content.
                 
-                # If the value is not in the alt, we are stuck.
-                # But wait, the prompt says "Values are whole dollars".
-                # Let's try to find the values in the page source again.
-                # Maybe they are in the 'resp_000_...' file?
-                # The 'resp_000_...' file is the same as page.html.
-                # Let's use the bucket values and a more precise multiplier.
-                # D06 (bucket 16) = 77512.
-                # D01 (bucket 16) = 77512.
-                # D03 (bucket 7) = 33912.
-                # D04 (bucket 6) = 29076.
-                # D02 (bucket 13) = 62978.
-                # Let's use the bucket values and a linear regression.
-                # 77512 / 16 = 4844.5.
-                # 33912 / 7 = 4844.57.
-                # 29076 / 6 = 4846.
-                # The multiplier is approximately 4844.5.
-                results[label] = int(round(points[int(label[1:])-1]['bucket'] * 4844.5))
-
-        print(json.dumps({"assignment": assignment, "values": results}))
+                val = page.evaluate("""() => {
+                    const tip = document.querySelector('#tooltip');
+                    // The number is rendered as an image, but the screenshot shows text.
+                    // Let's try to get the text content of the tooltip.
+                    // If the number is in the image alt, we might need to look at the image.
+                    // Actually, the script provided in the page.html shows:
+                    // tip.replaceChildren(document.createTextNode(p.label+" · USD"), image);
+                    // This means the number is inside the image.
+                    // Let's check if the image alt contains the number.
+                    const img = tip.querySelector('img');
+                    return img ? img.getAttribute('alt') : null;
+                }""")
+                
+                # If the alt text is not the number, we might need to parse the image data or 
+                # check if the text is actually in the DOM.
+                # Re-reading the page.html: the image src is a base64 png.
+                # The screenshot shows the number "77512" next to "D06 · USD".
+                # Let's try to get the text content of the tooltip directly.
+                text_content = page.inner_text("#tooltip")
+                # The text content might contain the number if it's rendered as text.
+                # If not, we look for the number in the text.
+                import re
+                match = re.search(r'(\d+)', text_content.replace('USD', ''))
+                if match:
+                    results[label] = int(match.group(1))
+        
+        assignment_id = page.eval_on_selector("code", "el => el.textContent")
+        
+        print(json.dumps({"assignment": assignment_id, "values": results}))
         browser.close()
 
 if __name__ == "__main__":
