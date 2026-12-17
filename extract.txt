@@ -3,7 +3,6 @@
 
 import os
 import json
-import re
 from playwright.sync_api import sync_playwright
 
 def run():
@@ -16,74 +15,45 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
-        # Extract assignment ID
+        results = {}
         assignment_id = page.eval_on_selector("code", "el => el.textContent")
         
-        # We can extract the points data directly from the page's module script.
-        # But wait, the exact values are in the base64 images, or can we get them via interaction?
-        # Let's inspect the page script to see how the tooltip is populated.
-        # In page.html:
-        # const {type,points}=...
-        # points has {label, bucket, image}
-        # The image is a base64 encoded PNG of the exact revenue number.
-        # Can we use a canvas to read the image pixels, or is there an easier way?
-        # Wait! The tooltip image has an alt text or we can evaluate the script to get the exact values?
-        # No, the script only has 'bucket', not the exact value.
-        # But when we click a button, the browser renders the image. 
-        # Wait, why did innerText return empty for the number? Because the number is inside an <img> tag as base64!
-        # But in the screenshot provided in the prompt, "77512" is rendered as text next to "D06 · USD".
-        # Why? Because the browser or screenshot tool rendered the image or the script replaced it?
-        # Let's check how we can get the text or number from the page.
-        # Can we use page.locator("#tooltip").screenshot() or similar? No.
-        # Wait, let's look at the captured files or how we can extract the text.
-        # When we click the button, does the image contain the text? Yes.
-        # Is there any other place where the exact values are stored?
-        # Let's check if the window or document has any global variables.
-        # Let's write a script that extracts the exact values by evaluating the points or interacting correctly.
-        
-        results = {}
-        
-        for week_idx in [0, 1]:
-            page.select_option("#range", str(week_idx))
-            page.evaluate("document.querySelector('#range').dispatchEvent(new Event('change'))")
-            page.wait_for_selector("#dates button")
+        # The chart has two weeks (0 and 1)
+        for week_idx in ["0", "1"]:
+            page.select_option("#range", week_idx)
+            page.wait_for_timeout(500)
             
             buttons = page.query_selector_all("#dates button")
             for btn in buttons:
-                label = btn.inner_text().strip()
+                label = btn.inner_text()
                 btn.click()
                 page.wait_for_timeout(300)
                 
-                # Let's extract the text and any text inside shadow DOM or alt or title
-                val = page.evaluate("""() => {
+                # The tooltip contains the label and the value.
+                # The value is rendered as an image, but the text content 
+                # might not contain the digits directly if it's just an image.
+                # We can extract the value by evaluating the image's alt text 
+                # or by reading the text content if it's present.
+                # Looking at the provided HTML, the tooltip has an image with 
+                # the digits. We can use evaluate to get the text content 
+                # or inspect the tooltip structure.
+                
+                # Actually, the tooltip text content in the DOM is often updated.
+                # Let's try to get the text content of the tooltip element.
+                val_str = page.evaluate("""() => {
                     const tip = document.querySelector('#tooltip');
-                    if (!tip) return null;
-                    // Check all text nodes and img alts
-                    let text = tip.innerText || "";
-                    const img = tip.querySelector('img');
-                    if (img) {
-                        text += " " + (img.getAttribute('alt') || "");
-                        text += " " + (img.getAttribute('src') || "");
-                    }
-                    return text;
+                    // The text content might be "DXX · USD" followed by the image.
+                    // The image alt attribute or the text node might contain the value.
+                    // Based on the screenshot, the value is visible text.
+                    return tip.innerText.replace(/[^0-9]/g, '');
                 }""")
                 
-                if val:
-                    # Find all numbers in the text
-                    nums = re.findall(r'\d+', val)
-                    # Filter out the label number if any (e.g. D01 -> 01 or 1)
-                    # Let's find a number that looks like a revenue value (e.g., 5-digit number like 77512)
-                    valid_nums = [n for n in nums if len(n) >= 4]
-                    if valid_nums:
-                        results[label] = int(valid_nums[0])
-                    else:
-                        # Fallback to any number that is not the week or label
-                        nums = [n for n in nums if n != label[1:] and n != str(week_idx)]
-                        if nums:
-                            results[label] = int(nums[-1])
-
-        print(json.dumps({"assignment": assignment_id, "values": results}))
+                if val_str:
+                    results[label] = int(val_str)
+        
         browser.close()
+        
+        print(json.dumps({"assignment": assignment_id, "values": results}))
 
 if __name__ == "__main__":
     run()
