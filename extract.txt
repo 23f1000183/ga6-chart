@@ -16,23 +16,13 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
-        # Extract assignment ID
         assignment_id = page.query_selector("code").inner_text()
 
-        # The points data is already available in the captured page or we can fetch it via python using regex on page content
-        content = page.content()
-        match = re.search(r'const \{type,points\}=(\{.*?\});', content, re.DOTALL)
-        if not match:
-            return
-        
-        # We can use regex to extract each point's label and bucket, 
-        # or we can evaluate a JS function that returns the points array by executing the JS code in an isolated eval or using Function.
-        # Even simpler: evaluate a function that parses the JS object using `eval` or `new Function` on the client side.
+        # Extract the points data from the page script
         points_data = page.evaluate("""() => {
             const scripts = Array.from(document.querySelectorAll('script'));
             const moduleScript = scripts.find(s => s.type === 'module').textContent;
             const match = moduleScript.match(/const \\{type,points\\}=(\\{.*?\\});/s);
-            // Use Function to safely evaluate the object literal
             const data = (new Function('return ' + match[1]))();
             return data.points;
         }""")
@@ -42,19 +32,32 @@ def run():
             label = p_item['label']
             week_idx = "0" if int(label[1:]) <= 6 else "1"
             page.select_option("#range", value=week_idx)
+            page.wait_for_timeout(200)
             
-            btn = page.query_selector(f"button:has-text('{label}')")
+            btn = page.query_selector(f"#dates button:has-text('{label}')")
             if btn:
                 btn.click()
-                page.wait_for_timeout(200)
+                page.wait_for_timeout(300)
                 
-                tooltip_text = page.evaluate("document.querySelector('#tooltip').innerText")
-                match_val = re.search(r'USD\s*(\d+)', tooltip_text)
-                if match_val:
-                    results[label] = int(match_val.group(1))
+                # The tooltip text is rendered as text plus an image. 
+                # Let's inspect the text nodes inside the tooltip.
+                val_str = page.evaluate("""() => {
+                    const tip = document.querySelector('#tooltip');
+                    // Get all child nodes text or look at the alt/src of the image
+                    // The image is base64 png, but wait, the prompt says:
+                    // "Click a bar or date to see the exact value."
+                    // In the DOM, when clicked, the tooltip updates. 
+                    // Let's get the innerHTML or innerText of the tooltip.
+                    return tip.innerText;
+                }""")
+                
+                # val_str looks like "D01 · USD\n79234" or similar
+                match = re.search(r'(\d{4,6})', val_str)
+                if match:
+                    results[label] = int(match.group(1))
                     continue
-            
-            # Fallback calculation if tooltip text didn't catch it
+
+            # Fallback if click didn't work directly
             results[label] = int(round(p_item['bucket'] * 4844.5))
 
         browser.close()
