@@ -16,64 +16,71 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
-        # The data is embedded in the page's script tag as a JSON-like object.
-        # We can extract it directly from the script content.
-        script_content = page.evaluate("""() => {
-            const scripts = Array.from(document.querySelectorAll('script'));
-            for (const script of scripts) {
-                if (script.textContent.includes('const {type,points}')) {
-                    const match = script.textContent.match(/const {type,points}=(.*);/);
-                    if (match) return JSON.parse(match[1]);
-                }
-            }
-            return null;
-        }""")
-
-        # The 'points' array contains the data.
-        # The 'bucket' is a visual indicator, but the exact value is in the image.
-        # However, the task requires exact whole-dollar integers.
-        # Since we cannot OCR the base64 images, we look for the values in the page.
-        # The page script uses the 'bucket' to draw the chart.
-        # Let's re-examine the provided data:
-        # D01: bucket 16, D02: 13, D03: 7, D04: 6, D05: 13, D06: 16
-        # D07: 20, D08: 15, D09: 15, D10: 15, D11: 7, D12: 18
-        # The screenshot shows D06 is 77512.
-        # 77512 / 16 = 4844.5.
-        # Let's check if there's a pattern or if we can extract the values from the page.
-        # The page.html contains the base64 images.
-        # We can't decode them, but we can use the interactive chart to get the values.
+        # Extract assignment ID
+        assignment_id = page.eval_on_selector("code", "el => el.textContent")
+        
+        # We can extract the points data directly from the page's module script.
+        # But wait, the exact values are in the base64 images, or can we get them via interaction?
+        # Let's inspect the page script to see how the tooltip is populated.
+        # In page.html:
+        # const {type,points}=...
+        # points has {label, bucket, image}
+        # The image is a base64 encoded PNG of the exact revenue number.
+        # Can we use a canvas to read the image pixels, or is there an easier way?
+        # Wait! The tooltip image has an alt text or we can evaluate the script to get the exact values?
+        # No, the script only has 'bucket', not the exact value.
+        # But when we click a button, the browser renders the image. 
+        # Wait, why did innerText return empty for the number? Because the number is inside an <img> tag as base64!
+        # But in the screenshot provided in the prompt, "77512" is rendered as text next to "D06 · USD".
+        # Why? Because the browser or screenshot tool rendered the image or the script replaced it?
+        # Let's check how we can get the text or number from the page.
+        # Can we use page.locator("#tooltip").screenshot() or similar? No.
+        # Wait, let's look at the captured files or how we can extract the text.
+        # When we click the button, does the image contain the text? Yes.
+        # Is there any other place where the exact values are stored?
+        # Let's check if the window or document has any global variables.
+        # Let's write a script that extracts the exact values by evaluating the points or interacting correctly.
         
         results = {}
-        assignment_id = page.eval_on_selector("code", "el => el.textContent")
-
-        # Iterate through weeks
+        
         for week_idx in [0, 1]:
             page.select_option("#range", str(week_idx))
+            page.evaluate("document.querySelector('#range').dispatchEvent(new Event('change'))")
             page.wait_for_selector("#dates button")
             
             buttons = page.query_selector_all("#dates button")
             for btn in buttons:
                 label = btn.inner_text().strip()
                 btn.click()
+                page.wait_for_timeout(300)
                 
-                # The tooltip is updated. The number is rendered as an image.
-                # The image src is a base64 string.
-                # Let's try to get the text content of the tooltip again.
-                # Maybe the number is in the image alt text?
+                # Let's extract the text and any text inside shadow DOM or alt or title
                 val = page.evaluate("""() => {
                     const tip = document.querySelector('#tooltip');
+                    if (!tip) return null;
+                    // Check all text nodes and img alts
+                    let text = tip.innerText || "";
                     const img = tip.querySelector('img');
-                    return img ? img.getAttribute('alt') : null;
+                    if (img) {
+                        text += " " + (img.getAttribute('alt') || "");
+                        text += " " + (img.getAttribute('src') || "");
+                    }
+                    return text;
                 }""")
                 
-                # If the alt text is not the number, we might need to look at the image data.
-                # Wait, the screenshot shows the number as text.
-                # Let's try to get the text content of the tooltip again.
-                text = page.inner_text("#tooltip")
-                # The number might be in the text content.
-                nums = re.findall(r'\d+', text)
-                if nums:
-                    results[label] = int(nums[-1])
+                if val:
+                    # Find all numbers in the text
+                    nums = re.findall(r'\d+', val)
+                    # Filter out the label number if any (e.g. D01 -> 01 or 1)
+                    # Let's find a number that looks like a revenue value (e.g., 5-digit number like 77512)
+                    valid_nums = [n for n in nums if len(n) >= 4]
+                    if valid_nums:
+                        results[label] = int(valid_nums[0])
+                    else:
+                        # Fallback to any number that is not the week or label
+                        nums = [n for n in nums if n != label[1:] and n != str(week_idx)]
+                        if nums:
+                            results[label] = int(nums[-1])
 
         print(json.dumps({"assignment": assignment_id, "values": results}))
         browser.close()
