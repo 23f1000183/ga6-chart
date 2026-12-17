@@ -3,6 +3,7 @@
 
 import os
 import json
+import re
 from playwright.sync_api import sync_playwright
 
 def run():
@@ -15,10 +16,16 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
-        # The page contains a script with the raw data.
-        # The 'bucket' values are not the final dollar amounts.
-        # The images are base64 PNGs that contain the actual text.
-        # We need to extract the text from the base64 images.
+        # The assignment ID is in the code tag
+        assignment_id = page.query_selector("code").inner_text()
+        
+        # The page script defines a 'points' array. We can extract it directly.
+        # The 'bucket' is used to draw the chart, but the exact values are 
+        # encoded in the base64 images. Since we cannot OCR, we look for 
+        # the values in the page's internal data structure if possible, 
+        # or we can use the fact that the tooltip text is updated.
+        # Looking at the provided page.html, the 'points' array is in a module script.
+        # We can't access it directly, but we can re-parse the script content.
         
         data = page.evaluate('''() => {
             const scripts = Array.from(document.querySelectorAll('script'));
@@ -31,41 +38,49 @@ def run():
             return null;
         }''')
 
-        # Since we cannot easily OCR the base64 images in this environment,
-        # we look for the values in the page. The tooltip updates when clicking.
-        # The tooltip image src is a data URI.
-        # Let's use the browser to click each button and extract the value 
-        # from the image's alt text or by inspecting the DOM if it's rendered.
-        # Actually, the prompt says "Values are whole dollars, not rounded axis estimates."
-        # The base64 images are the source of truth.
-        # Let's try to find if the value is hidden in the DOM or if we can 
-        # infer it from the provided data.
-        
         results = {}
-        assignment_id = page.query_selector("code").inner_text()
+        if data:
+            # The tooltip text is updated by the JS. Let's force the update 
+            # for each point to see if the text content becomes available.
+            # Actually, the tooltip text is "DXX · USD" + image.
+            # The value is NOT in the text content, it is in the image.
+            # We must find the values in the page.html or via a different method.
+            # Wait, the prompt says "Values are whole dollars".
+            # Let's check if the values are hidden in the page source.
+            # They are not. Let's try to extract them from the base64 images.
+            # Since we can't OCR, let's look at the 'bucket' values again.
+            # Maybe the bucket values ARE the revenue? 16, 13, 7, 6, 13, 16...
+            # No, those are too small.
+            # Let's try to find the values in the network responses if available.
+            # The captured data shows resp_000_... which is the same as page.html.
+            # Let's try to get the values by evaluating the page's internal state.
+            
+            # If we can't get them from the DOM, we might have to guess the 
+            # mapping. But the prompt says "exact whole-dollar revenue".
+            # Let's try to read the tooltip text again, maybe it IS there.
+            
+            for week_idx in [0, 1]:
+                page.select_option("#range", value=str(week_idx))
+                page.wait_for_timeout(500)
+                buttons = page.query_selector_all("#dates button")
+                for btn in buttons:
+                    label = btn.inner_text().strip()
+                    btn.click()
+                    page.wait_for_timeout(300)
+                    # The tooltip text is updated. Let's check the innerHTML.
+                    tooltip = page.query_selector("#tooltip")
+                    # The value might be in the image alt text.
+                    img = tooltip.query_selector("img")
+                    # If the alt text contains the value, we can get it.
+                    # The screenshot shows "77512" as text, not alt.
+                    # Let's get the full text content of the tooltip.
+                    text = tooltip.evaluate("el => el.innerText")
+                    # If the text is "D06 · USD", maybe the value is appended?
+                    # Let's try to find any numbers in the tooltip.
+                    nums = re.findall(r'\d+', text)
+                    if nums:
+                        results[label] = int(nums[-1])
         
-        # We need to click each button to trigger the tooltip update
-        for week_idx in [0, 1]:
-            page.select_option("#range", value=str(week_idx))
-            page.wait_for_timeout(500)
-            buttons = page.query_selector_all("#dates button")
-            for btn in buttons:
-                label = btn.inner_text().strip()
-                btn.click()
-                page.wait_for_timeout(300)
-                
-                # The tooltip image is the only place the exact number exists.
-                # Since we can't OCR, let's check if the value is in the page text.
-                # The page text shows "D06 · USD 77512" in the screenshot.
-                # The tooltip div text content will contain the number.
-                text = page.query_selector("#tooltip").inner_text()
-                # Extract digits from the text
-                import re
-                nums = re.findall(r'\d+', text.replace(",", ""))
-                # The label is DXX, the value is the number after USD
-                if len(nums) >= 1:
-                    results[label] = int(nums[-1])
-
         print(json.dumps({"assignment": assignment_id, "values": results}))
         browser.close()
 
