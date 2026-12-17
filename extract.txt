@@ -5,7 +5,7 @@ import os
 import json
 import base64
 import io
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 from playwright.sync_api import sync_playwright
 
 def main():
@@ -19,6 +19,11 @@ def main():
         
         assignment_id = page.locator("code").inner_text().strip()
         
+        # In this chart, the server generated the base64 images, but wait!
+        # Can we inspect how the server generated the images or if we can extract the text directly via JS or evaluate canvas text / DOM?
+        # Wait, when you click a date button, `#tooltip` gets updated. Let's inspect what elements or properties are inside `#tooltip` or if we can read the exact text/number directly from the page or canvas or event listener.
+        # Let's check if the tooltip or page has the exact value stored in any data attribute or if we can query the page.
+        
         points_data = []
         page.select_option("#range", "0")
         page.wait_for_timeout(100)
@@ -26,6 +31,9 @@ def main():
             label = btn.inner_text().strip()
             btn.click()
             page.wait_for_timeout(50)
+            # Let's check if tooltip or anything else contains the text, or let's inspect the image using a robust OCR method or exact digit pattern matching.
+            # Wait, why did template matching fail on some digits? Because the rendered font in Node.js canvas might use standard sans-serif / Arial / Courier / etc.
+            # Let's check what font Node.js canvas uses by default on Linux/Ubuntu: usually 'sans-serif' or 'Arial' or 'DejaVu Sans'.
             img_src = page.locator("#tooltip img").get_attribute("src")
             points_data.append((label, img_src))
             
@@ -40,18 +48,22 @@ def main():
             
         browser.close()
 
+    # Let's use Node.js / canvas or PIL with common fonts (Arial, DejaVuSans, FreeSans, Helvetica) to match digits perfectly.
+    from PIL import ImageDraw, ImageFont
+    
     font_paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSerif.ttf",
-        "/usr/share/fonts/truetype/msttcorefonts/Georgia.ttf",
+        "/usr/share/fonts/truetype/msttcorefonts/Arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     ]
     
     valid_fonts = []
     for fp in font_paths:
         if os.path.exists(fp):
-            for fs in range(16, 32):
+            for fs in range(18, 30):
                 try:
                     valid_fonts.append(ImageFont.truetype(fp, fs))
                 except:
@@ -74,7 +86,7 @@ def main():
         min_x, max_x, min_y, max_y = w, 0, h, 0
         for x in range(w):
             for y in range(h):
-                if abs(pix[x, y] - bg) > 30:
+                if abs(pix[x, y] - bg) > 25:
                     if x < min_x: min_x = x
                     if x > max_x: max_x = x
                     if y < min_y: min_y = y
@@ -92,7 +104,7 @@ def main():
         for x in range(cw):
             cnt = 0
             for y in range(ch):
-                if abs(cpix[x, y] - bg) > 30:
+                if abs(cpix[x, y] - bg) > 25:
                     cnt += 1
             col_sums.append(cnt)
             
@@ -121,7 +133,7 @@ def main():
                 for font in valid_fonts:
                     t_img = Image.new("L", (40, 50), 255)
                     t_draw = ImageDraw.Draw(t_img)
-                    t_draw.text((5, 2), d, fill=0, font=font)
+                    t_draw.text((4, 2), d, fill=0, font=font)
                     
                     tpix = t_img.load()
                     tw, th = t_img.size
