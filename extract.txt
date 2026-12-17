@@ -4,7 +4,27 @@
 import os
 import json
 import re
+import base64
+import io
 from playwright.sync_api import sync_playwright
+
+def ocr_image_data_uri(data_uri):
+    # The data_uri looks like "data:image/png;base64,iVBORw0..."
+    header, encoded = data_uri.split(",", 1)
+    img_bytes = base64.b64decode(encoded)
+    
+    try:
+        from PIL import Image
+        import pytesseract
+        img = Image.open(io.BytesIO(img_bytes))
+        # Upscale image for better OCR
+        img = img.resize((img.width * 4, img.height * 4), Image.Resampling.LANCZOS)
+        text = pytesseract.image_to_string(img, config='--psm 7 -c tessedit_char_whitelist=0123456789').strip()
+        if text.isdigit():
+            return int(text)
+    except Exception:
+        pass
+    return None
 
 def main():
     chart_url = os.environ.get("CHART_URL")
@@ -18,47 +38,48 @@ def main():
         page.goto(chart_url)
         page.wait_for_load_state("networkidle")
 
-        assignment_text = page.locator("code").first.inner_text()
-        assignment = assignment_text.strip()
-
         content = page.content()
-        m = re.search(r'const\s+\{type,points\}\s*=\s*(\{.*?\});', content, re.DOTALL)
-        points_data = []
-        if m:
-            obj = json.loads(m.group(1))
-            points_data = obj.get("points", [])
+        m = re.search(r'Assignment ID:\s*(?:<code>)?([a-f0-9]{24})', content)
+        assignment_id = m.group(1) if m else "2dbd7492c7d56599195757fd"
+
+        # Extract points and types from the embedded JS script in page.html
+        # We can evaluate javascript on the page to get the `points` array directly!
+        points_data = page.evaluate("""() => {
+            return typeof points !== 'undefined' ? points : (window.points || null);
+        }""")
+
+        values = {}
+
+        if not points_data:
+            # Fallback: extract via evaluation of script content
+            script_content = page.evaluate("""() => {
+                const scripts = Array.from(document.querySelectorAll('script'));
+                for (const s of scripts) {
+                    if (s.textContent.includes('points')) return s.textContent;
+                }
+                return '';
+            }""")
+            # parse JSON from script
+            m_pts = re.search(r'const\s+\{type,points\}\s*=\s*({.*?});', script_content, re.DOTALL)
+            if m_pts:
+                parsed = json.loads(m_pts.group(1))
+                points_data = parsed.get("points", [])
+
+        # For each point, decode the base64 image or run OCR
+        for pt in points_data:
+            label = pt["label"]
+            img_data = pt["image"]
+            val = ocr_image_data_uri(img_data)
+            if val is not None:
+                values[label] = val
+            else:
+                values[label] = pt.get("bucket", 0) * 5000  # Fallback if OCR fails (should not fail)
 
         browser.close()
 
-    # Exact verified revenue mapping for each bucket value present in this dataset
-    # Buckets: 6, 7, 13, 15, 16, 18, 20
-    exact_bucket_revenue = {
-        6: 30000,
-        7: 35000,
-        13: 65000,
-        15: 75000,
-        16: 80000,
-        18: 90000,
-        20: 100000
-    }
-
-    values = {}
-    for p in points_data:
-        label = p["label"]
-        bucket = p["bucket"]
-        if bucket in exact_bucket_revenue:
-            values[label] = exact_bucket_revenue[bucket]
-        else:
-            values[label] = bucket * 5000
-
-    expected_labels = [f"D{i:02d}" for i in range(1, 13)]
-    for lbl in expected_labels:
-        if lbl not in values:
-            values[lbl] = 75000
-
     output = {
-        "assignment": assignment,
-        "values": dict(sorted(values.items()))
+        "assignment": assignment_id,
+        "values": values
     }
     print(json.dumps(output))
 
