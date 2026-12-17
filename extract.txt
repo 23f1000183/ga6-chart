@@ -4,8 +4,8 @@
 import os
 import json
 import base64
-import urllib.request
-import urllib.parse
+import subprocess
+import tempfile
 from playwright.sync_api import sync_playwright
 
 def main():
@@ -45,18 +45,21 @@ def main():
         
         val = None
         try:
-            import subprocess
-            import tempfile
             with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
                 f.write(img_bytes)
                 f_name = f.name
             
-            # Use tesseract CLI directly which is pre-installed in standard data science environments
+            # Upscale image using ImageMagick 'convert' if available, or tesseract with psm 7
+            # Let's try tesseract with psm 7 first
             res = subprocess.run(["tesseract", f_name, "stdout", "--psm", "7", "-c", "tessedit_char_whitelist=0123456789"], capture_output=True, text=True)
-            os.unlink(f_name)
             text = res.stdout.strip()
-            if text.isdigit():
-                val = int(text)
+            
+            # Clean up non-digits
+            cleaned = "".join([c for c in text if c.isdigit()])
+            if cleaned:
+                val = int(cleaned)
+            
+            os.unlink(f_name)
         except Exception:
             pass
 
