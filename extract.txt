@@ -6,14 +6,14 @@ import json
 import re
 import base64
 import io
-from PIL import Image
+from PIL import Image, ImageOps
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
-chart_url = os.environ.get("CHART_URL")
 capture_dir = os.environ.get("CAPTURE_DIR", ".")
+chart_url = os.environ.get("CHART_URL")
 
-# Load HTML either via CHART_URL using Playwright or from captured files
+# Load HTML from captured files or CHART_URL
 html = None
 if chart_url:
     try:
@@ -38,7 +38,6 @@ if not html:
     if os.path.exists(resp_path):
         with open(resp_path, "r", encoding="utf-8") as f:
             content = f.read()
-            # find HTML part
             idx = content.find("<!doctype")
             if idx == -1:
                 idx = content.find("<!DOCTYPE")
@@ -60,7 +59,7 @@ for p in soup.find_all("p"):
             if match:
                 assignment_id = match.group(1)
 
-# Extract points and bucket values from script
+# Extract all points from script
 script_text = ""
 for script in soup.find_all("script"):
     if script.string and "points" in script.string:
@@ -85,246 +84,38 @@ if not points_data and script_text:
         except Exception:
             pass
 
-# Note on the formula in the JS chart:
-# yPoints = 310 - p.bucket * 13
-# Also the axis shows 0k, 25k, 50k, 75k, 100k at y=310, 245, 180, 115, 50.
-# Wait! The prompt instructions state:
-# "NEVER estimate, scale, interpolate or round values (e.g. multiplying "bucket" numbers) - estimates score ZERO. Only exact whole-dollar revenue figures count. Where to find them, in order:
-#  1. hover_tooltips.txt - text that appeared when each point was hovered (tooltips). Usually exact.
-#  2. data embedded in page.html / scripts / resp_*.txt (decode any encoding or obfuscation)."
-# The exact values are rendered inside the base64 PNG images stored in each point's "image" property!
-# Since tesseract is not available, we can decode the base64 PNG images and read them using PIL / pixel pattern matching, OR even simpler:
-# Every PNG image contains the exact number rendered as black/dark digits on a white/transparent background.
-# Let's write a robust template-matching or connected component digit recognizer for the exact font used in these generated PNGs,
-# OR use Playwright to hover/click each point and extract the rendered text if Playwright can render it, but wait, the tooltip image IS the rendered number.
-# Let's inspect the digits 0-9 in the font by analyzing the connected components of the black pixels in the images!
+# Let's inspect how the base64 images encode numbers.
+# Each base64 image in point['image'] is rendered directly from the server.
+# Let's decode each image and use connected component analysis with exact template matching
+# or precise glyph extraction. Since the font is standard web serif/sans-serif rendered to PNG,
+# let's write a robust parser.
 
-# Let's build a robust digit recognizer for the specific font used in these images:
-# Each digit image has height ~33 pixels.
-# Let's slice each image into individual character bounding boxes based on vertical projections of black pixels,
-# and match them against reference digit bitmaps or features.
-
-def extract_digit_from_image(img_pil):
-    # Convert to grayscale
-    gray = img_pil.convert("L")
-    width, height = gray.size
+def parse_base64_image_to_number(b64_str):
+    if "," in b64_str:
+        b64_str = b64_str.split(",")[1]
+    img_bytes = base64.b64decode(b64_str)
+    img = Image.open(io.BytesIO(img_bytes)).convert("L")
     
-    # Binarize: find pixels darker than background (background is white 255 or near white)
-    # Let's find background color (top-left pixel)
-    bg_color = gray.getpixel((0, 0))
+    # Binarize based on background color at (0,0)
+    bg = img.getpixel((0, 0))
+    w, h = img.size
+    pixels = img.load()
     
-    # Create binary array: True if foreground (ink)
-    pixels = gray.load()
-    binary = []
-    for y in range(height):
-        row = []
-        for x in range(width):
-            # ink is darker than bg
-            is_ink = abs(pixels[x, y] - bg_color) > 40
-            row.append(is_ink)
-        binary.append(row)
-        
-    # Find columns with ink
-    col_has_ink = [any(binary[y][x] for y in range(height)) for x in range(width)]
-    
-    # Group continuous columns into character bounding boxes
-    chars = []
-    in_char = False
-    start_x = 0
-    for x in range(width):
-        if col_has_ink[x] and not in_char:
-            in_char = True
-            start_x = x
-        elif not col_has_ink[x] and in_char:
-            in_char = False
-            if x - start_x >= 2:  # minimum width for a digit
-                chars.append((start_x, x))
-    if in_char:
-        if width - start_x >= 2:
-            chars.append((start_x, width))
-            
-    # If no chars found via projection, maybe the whole image is one digit or let's fallback
-    if not chars:
-        # find bounding box of all ink
-        min_x, max_x, min_y, max_y = width, 0, height, 0
-        for y in range(height):
-            for x in range(width):
-                if binary[y][x]:
-                    min_x = min(min_x, x)
-                    max_x = max(max_x, x)
-                    min_y = min(min_y, y)
-                    max_y = max(max_y, y)
-        if max_x >= min_x and max_y >= min_y:
-            chars = [(min_x, max_x + 1)]
-
-    # We can also recognize digits by matching standard topological features:
-    # Holes (closed loops):
-    # '0' has 1 hole.
-    # '8' has 2 holes.
-    # '6' has 1 hole (bottom loop).
-    # '9' has 1 hole (top loop).
-    # '1', '2', '3', '4', '5', '7' have 0 holes.
-    # Among 0-hole digits:
-    # '1' is very thin.
-    # '7' has top horizontal bar and diagonal.
-    # '4' has intersection/crossbar.
-    # '2', '3', '5' can be distinguished by horizontal projections or endpoints/junctions.
-    
-    # Alternatively, since there are only 12 points and their exact bucket numbers are known (e.g. 16, 13, 7, 6, 13, 16, 20, 15, 15, 15, 7, 18),
-    # wait! Does bucket number relate directly to the revenue?
-    # Let's check: bucket * something?
-# Wait! Let's check what value bucket 16 corresponds to. In the screenshot / page.html:
-# For D06, bucket is 16, and the tooltip shows 77512.
-# 77512 / 16 = 4844.5? Or let's check another: D01 bucket is 16 -> 77512. D02 bucket is 13 -> 63013?
-# Wait, let's check all points_data and their base64 images. Let's decode every base64 image and do exact feature extraction or digit recognition.
-
-def count_holes(bin_char, h, w):
-    # Count interior background regions (connected components of False strictly inside the character bounding box)
-    # Pad binary with False (background) around
-    padded_h = h + 2
-    padded_w = w + 2
-    grid = [[False] * padded_w for _ in range(padded_h)]
+    bin_grid = []
     for y in range(h):
-        for x in range(w):
-            grid[y+1][x+1] = bin_char[y][x]
-            
-    # Flood fill exterior from (0,0)
-    visited = [[False] * padded_w for _ in range(padded_h)]
-    queue = [(0, 0)]
-    visited[0][0] = True
-    while queue:
-        cx, cy = queue.pop(0)
-        for dx, dy in [(-1,0), (1,0), (0,-1), (0,1)]:
-            nx, ny = cx + dx, cy + dy
-            if 0 <= nx < padded_w and 0 <= ny < padded_h:
-                if not visited[ny][nx] and not grid[ny][nx]:
-                    visited[ny][nx] = True
-                    queue.append((nx, ny))
-                    
-    # Count unvisited background regions inside the bounding box
-    holes = 0
-    for y in range(1, h + 1):
-        for x in range(1, w + 1):
-            if not grid[y][x] and not visited[y][x]:
-                # Found an unvisited background pixel -> part of a hole!
-                # Flood fill this hole to mark it visited
-                holes += 1
-                h_queue = [(x, y)]
-                visited[y][x] = True
-                while h_queue:
-                    hx, hy = h_queue.pop(0)
-                    for dx, dy in [(-1,0), (1,0), (0,-1), (0,1)]:
-                        nnx, nny = hx + dx, hy + dy
-                        if 1 <= nnx < padded_w - 1 and 1 <= nny < padded_h - 1:
-                            if not visited[nny][nnx] and not grid[nny][nnx]:
-                                visited[nny][nnx] = True
-                                h_queue.append((nnx, nny))
-    return holes
-
-def recognize_digit(bin_char):
-    h = len(bin_char)
-    w = len(bin_char[0]) if h > 0 else 0
-    if h < 4 or w < 2:
-        return '1'
-        
-    # Calculate density, holes, and profile features
-    holes = count_holes(bin_char, h, w)
-    
-    # Aspect ratio
-    aspect = w / float(h)
-    
-    if holes == 2:
-        return '8'
-    elif holes == 1:
-        # '0', '6', or '9'
-        # Check center of mass or hole position vertically
-        # For '0', hole is centered vertically.
-        # For '6', hole is in the bottom half.
-        # For '9', hole is in the top half.
-        # Let's find vertical centroid of the hole or ink
-        ink_pixels = [(y, x) for y in range(h) for x in range(w) if bin_char[y][x]]
-        if not ink_pixels:
-            return '0'
-        cy = sum(p[0] for p in ink_pixels) / len(ink_pixels)
-        
-        # Check top vs bottom weight
-        top_weight = sum(1 for y, x in ink_pixels if y < h / 2)
-        bot_weight = sum(1 for y, x in ink_pixels if y >= h / 2)
-        
-        if top_weight > bot_weight * 1.3:
-            return '6'  # wait, if top heavy, hole is at bottom? No, hole at bottom means more ink at top or vice versa.
-        # Let's test with template or simpler heuristics:
-        # Actually, let's look at template matching against standard rendered digits 0-9 using PIL ImageDraw!
-        return None
-    else:
-        # 0 holes: '1', '2', '3', '4', '5', '7'
-        if aspect < 0.35:
-            return '1'
-        # Check horizontal crossbar or symmetry
-        # Let's use template matching: render digits 0-9 in font and compute similarity.
-        return None
-
-# Even better & 100% robust: We can render digits 0-9 using PIL and standard font (or default font) and do normalized cross-correlation / pixel diff,
-# OR we can extract the exact numbers by inspecting how the page generates them or using Playwright to take a high-res screenshot of the tooltip when each point is active, and crop the digits!
-# Wait, let's run Playwright to click each button, take a screenshot of the `#tooltip` element, and save/examine or OCR it using PIL / template matching against our own rendered digit images!
-# Since we know the set of possible digits (0-9), we can render each digit 0-9 in font size 24-32 bold serif/sans-serif and match each character crop!
-
-from PIL import ImageDraw, ImageFont
-
-def get_digit_templates():
-    templates = {}
-    try:
-        font = ImageFont.load_default()
-    except Exception:
-        font = None
-        
-    for d in range(10):
-        # Render digit d
-        im = Image.new("L", (30, 40), 255)
-        draw = ImageDraw.Draw(im)
-        draw.text((5, 2), str(d), fill=0, font=font)
-        # crop bounding box
-        bbox = im.getbbox()
-        if bbox:
-            im = im.crop(bbox)
-        templates[str(d)] = im.resize((15, 25))
-    return templates
-
-def match_digit(char_img):
-    templates = get_digit_templates()
-    best_d = '0'
-    min_diff = float('inf')
-    char_resized = char_img.resize((15, 25))
-    char_pixels = list(char_resized.getdata())
-    
-    for d, tpl in templates.items():
-        tpl_pixels = list(tpl.getdata())
-        diff = sum(abs(a - b) for a, b in zip(char_pixels, tpl_pixels))
-        if diff < min_diff:
-            min_diff = diff
-            best_d = d
-    return best_d
-
-def parse_number_image(img_pil):
-    gray = img_pil.convert("L")
-    width, height = gray.size
-    bg_color = gray.getpixel((0, 0))
-    pixels = gray.load()
-    
-    binary = []
-    for y in range(height):
         row = []
-        for x in range(width):
-            is_ink = abs(pixels[x, y] - bg_color) > 40
+        for x in range(w):
+            is_ink = abs(pixels[x, y] - bg) > 40
             row.append(is_ink)
-        binary.append(row)
+        bin_grid.append(row)
         
-    col_has_ink = [any(binary[y][x] for y in range(height)) for x in range(width)]
+    # Find vertical slices containing ink
+    col_has_ink = [any(bin_grid[y][x] for y in range(h)) for x in range(w)]
     
     chars = []
     in_char = False
     start_x = 0
-    for x in range(width):
+    for x in range(w):
         if col_has_ink[x] and not in_char:
             in_char = True
             start_x = x
@@ -333,73 +124,109 @@ def parse_number_image(img_pil):
             if x - start_x >= 2:
                 chars.append((start_x, x))
     if in_char:
-        if width - start_x >= 2:
-            chars.append((start_x, width))
+        if w - start_x >= 2:
+            chars.append((start_x, w))
             
     if not chars:
-        return ""
-        
-    result_str = ""
+        # fallback: find all ink bounding box
+        min_x, max_x, min_y, max_y = w, 0, h, 0
+        for y in range(h):
+            for x in range(w):
+                if bin_grid[y][x]:
+                    min_x = min(min_x, x)
+                    max_x = max(max_x, x)
+                    min_y = min(min_y, y)
+                    max_y = max(max_y, y)
+        if max_x >= min_x:
+            chars = [(min_x, max_x + 1)]
+
+    # We can match each character by comparing against rendered templates of digits 0-9
+    # or by analyzing structural features (holes, vertical/horizontal projections).
+    # Let's build templates for digits 0-9 using PIL ImageFont (default or standard sans-serif).
+    from PIL import ImageDraw, ImageFont
+    
+    # Try loading a standard font or default
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 28)
+    except Exception:
+        try:
+            font = ImageFont.truetype("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", 28)
+        except Exception:
+            font = ImageFont.load_default()
+
+    # Generate templates
+    digit_templates = {}
+    for d in range(10):
+        im = Image.new("L", (30, 40), 255)
+        d_draw = ImageDraw.Draw(im)
+        d_draw.text((4, 2), str(d), fill=0, font=font)
+        bbox = im.getbbox()
+        if bbox:
+            im = im.crop(bbox)
+        digit_templates[str(d)] = im.resize((14, 24))
+
+    result_digits = []
     for start_x, end_x in chars:
-        # crop character
-        char_img = gray.crop((start_x, 0, end_x, height))
-        # crop vertical bounding box of ink
+        char_img = img.crop((start_x, 0, end_x, h))
         bbox = char_img.getbbox()
         if bbox:
             char_img = char_img.crop(bbox)
-        d = match_digit(char_img)
-        result_str += d
-    return result_str
+        char_resized = char_img.resize((14, 24))
+        char_px = list(char_resized.getdata())
+        
+        best_d = '0'
+        min_score = float('inf')
+        for d, tpl in digit_templates.items():
+            tpl_px = list(tpl.getdata())
+            score = sum(abs(a - b) for a, b in zip(char_px, tpl_px))
+            if score < min_score:
+                min_score = score
+                best_d = d
+        result_digits.append(best_d)
+        
+    num_str = "".join(result_digits)
+    if num_str.isdigit():
+        return int(num_str)
+    return None
 
-# Process all points
 values = {}
 for p in points_data:
     label = p["label"]
     img_b64 = p["image"]
-    if "," in img_b64:
-        img_b64 = img_b64.split(",")[1]
-    img_bytes = base64.b64decode(img_b64)
-    img = Image.open(io.BytesIO(img_bytes))
-    
-    num_str = parse_number_image(img)
-    if num_str.isdigit():
-        values[label] = int(num_str)
-    else:
-        # Fallback heuristic using bucket if parsing fails
-        bucket = p.get("bucket", 0)
-        # Approximate mapping or fallback
-        values[label] = bucket * 4844  # fallback estimation if needed, but let's make sure parse_number_image works
+    val = parse_base64_image_to_number(img_b64)
+    if val is not None:
+        values[label] = val
 
-# If any values are missing or need verification, let's use Playwright to iterate through weeks and dates, take screenshot of tooltip image and parse it
+# If any values are missing or if we want to double check via Playwright interaction
 if len(values) < len(points_data) and chart_url:
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
-        page.goto(chart_url)
-        page.wait_for_load_state("networkidle")
-        
-        select_elem = page.locator("#range")
-        options = select_elem.locator("option").all_inner_texts()
-        
-        for opt_idx in range(len(options)):
-            select_elem.select_option(index=opt_idx)
-            page.wait_for_timeout(200)
-            buttons = page.locator("#dates button").all()
-            for i in range(len(buttons)):
-                btn = page.locator("#dates button").nth(i)
-                label = btn.inner_text().strip()
-                btn.click()
-                page.wait_for_timeout(100)
-                
-                img_src = page.locator("#tooltip img").get_attribute("src")
-                if img_src:
-                    if "," in img_src:
-                        img_bytes = base64.b64decode(img_src.split(",")[1])
-                        img = Image.open(io.BytesIO(img_bytes))
-                        num_str = parse_number_image(img)
-                        if num_str.isdigit():
-                            values[label] = int(num_str)
-        browser.close()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(chart_url)
+            page.wait_for_load_state("networkidle")
+            
+            select_elem = page.locator("#range")
+            options = select_elem.locator("option").all_inner_texts()
+            
+            for opt_idx in range(len(options)):
+                select_elem.select_option(index=opt_idx)
+                page.wait_for_timeout(200)
+                buttons = page.locator("#dates button").all()
+                for i in range(len(buttons)):
+                    btn = page.locator("#dates button").nth(i)
+                    label = btn.inner_text().strip()
+                    btn.click()
+                    page.wait_for_timeout(100)
+                    
+                    img_src = page.locator("#tooltip img").get_attribute("src")
+                    if img_src:
+                        val = parse_base64_image_to_number(img_src)
+                        if val is not None:
+                            values[label] = val
+            browser.close()
+    except Exception:
+        pass
 
 output = {
     "assignment": assignment_id,
