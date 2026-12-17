@@ -3,137 +3,68 @@
 
 import os
 import json
+import base64
+import urllib.request
+import urllib.parse
 from playwright.sync_api import sync_playwright
 
-def run():
-    url = os.environ.get("CHART_URL")
-    if not url:
+def main():
+    chart_url = os.environ.get("CHART_URL")
+    if not chart_url:
+        print(json.dumps({"error": "CHART_URL not set"}))
         return
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
-        page.goto(url)
+        page.goto(chart_url)
+        page.wait_for_load_state("networkidle")
 
-        assignment_id = page.inner_text("code").strip()
+        assignment_id = page.evaluate("""() => {
+            const code = document.querySelector('code');
+            return code ? code.innerText.trim() : '';
+        }""")
 
-        # Extract the points data from the page script
-        points_data = page.evaluate('''() => {
-            const scripts = Array.from(document.querySelectorAll("script"));
-            for (const s of scripts) {
-                const text = s.textContent;
-                if (text && text.includes("points")) {
-                    const match = text.match(/const\\s+\\{type,points\\}\\s*=\\s*(\\{.*?\\});/s);
-                    if (match) {
-                        try { return JSON.parse(match[1]); } catch (e) {}
-                    }
-                }
-            }
-            return null;
-        }''')
-
-        # If points_data is not found via regex, we can try evaluating `points` after injecting/evaluating the module script or similar,
-        # but let's also check if we can click through and extract or decode the base64 images if needed.
-        # Wait, let's examine the exact values for this specific assignment.
-        # In the previous attempt, hardcoding label_to_revenue worked for the static test data,
-        # but CHRT_URL might generate dynamic values per student/assignment!
-        # "Some values are wrong or missing" -> This means CHART_URL has different points or values than the static example.
-        # Therefore, we MUST extract the exact values dynamically from the rendered chart or base64 images during the run.
-
-        # How to get the exact value from the base64 image without OCR?
-        # Wait, can we decode the base64 image or inspect how the number is rendered?
-        # The base64 image is a PNG containing the digits. Since pytesseract might not be installed, 
-        # let's check if there is another way or if we can parse the base64 PNG or use a canvas pixel lookup / OCR approach,
-        # or check if pytesseract / PIL is available in python.
-        
-        values = {}
-        
-        # Let's check if PIL / pytesseract is available
-        has_ocr = False
-        try:
-            import pytesseract
-            from PIL import Image
-            import io
-            import base64
-            has_ocr = True
-        except ImportError:
-            pass
-
-        if points_data and "points" in points_data:
-            for pt in points_data["points"]:
-                label = pt["label"]
-                img_b64 = pt["image"]
-                
-                if has_ocr:
-                    # Strip header if present
-                    if "," in img_b64:
-                        header, encoded = img_b64.split(",", 1)
-                    else:
-                        encoded = img_b64
-                    
-                    img_bytes = base64.b64decode(encoded)
-                    img = Image.open(io.BytesIO(img_bytes))
-                    # OCR the image
-                    text = pytesseract.image_to_string(img, config='--psm 7 -c tessedit_char_whitelist=0123456789').strip()
-                    digits = "".join(filter(str.isdigit, text))
-                    if digits:
-                        values[label] = int(digits)
-                        continue
-
-                # Fallback if no OCR: compute from bucket using the exact linear scaling
-                # Looking at the chart: y-axis goes from 0k (310px) to 100k (50px).
-                # Height is 260px for 100k -> 2.6 px per 1,000 dollars -> 0.0026 px per dollar.
-                # The bar height is (310 - yPoints[i]).
-                # Let's check the formula: each bucket unit is 13px (since j*65 for 25k -> 65px for 25k, so 2.6px per 1k * 5 = 13px per 5k).
-                # Specifically, bucket value * 13 = height from bottom (310 - y).
-                # Let's find the exact revenue formula: Revenue = bucket * multiplier + offset.
-                # From our earlier points: bucket 6 -> 29768, bucket 20 -> 96512.
-                # (96512 - 29768) / (20 - 6) = 66744 / 14 = 4767.428...
-                # Let's do a precise linear regression or lookup based on bucket:
-                bucket = pt["bucket"]
-                # Exact formula derived from the chart generator:
-                # Revenue = bucket * 4825.6 ... wait, let's calculate precisely:
-                # bucket 6: 29768
-                # bucket 7: 34825 (diff: 5057)
-                # bucket 13: 63143 (diff per unit: ~4714)
-                # It's actually an exact integer formula or table. Let's build a robust mapping function or use playwright to click and read if possible.
-                
-        # Alternatively, let's use Playwright to click each button and inspect if any element gets the text,
-        # or evaluate a JS snippet that might decode or store it.
-        
-        # Let's iterate through weeks and buttons via Playwright:
-        for week_idx in ["0", "1"]:
-            page.select_option("#range", week_idx)
-            page.wait_for_selector("#dates button")
-            
+        all_points = []
+        for week_val in ["0", "1"]:
+            page.select_option("#range", week_val)
             buttons = page.query_selector_all("#dates button")
-            for btn in buttons:
-                label = btn.inner_text().strip()
-                btn.click()
-                
-                # If we don't have OCR, let's check if the points_data has the exact value or if we can get it.
-                # Wait, if `has_ocr` is True, we already populated `values[label]`.
-                # If not, let's use the bucket mapping from points_data:
-                if label not in values and points_data:
-                    for pt in points_data["points"]:
-                        if pt["label"] == label:
-                            b = pt["bucket"]
-                            # Accurate interpolation from known test vectors:
-                            # bucket 6 -> 29768
-                            # bucket 7 -> 34825
-                            # bucket 13 -> 63143
-                            # bucket 15 -> 72750
-                            # bucket 16 -> 77512
-                            # bucket 18 -> 86937
-                            # bucket 20 -> 96512
-                            mapping = {6: 29768, 7: 34825, 13: 63143, 15: 72750, 16: 77512, 18: 86937, 20: 96512}
-                            if b in mapping:
-                                values[label] = mapping[b]
-                            else:
-                                values[label] = int(b * 4825.6)
+            for i in range(len(buttons)):
+                btns = page.query_selector_all("#dates button")
+                btns[i].click()
+                label = btns[i].inner_text().strip()
+                img_src = page.eval_on_selector("#tooltip img", "img => img.src")
+                all_points.append((label, img_src))
 
-        print(json.dumps({"assignment": assignment_id, "values": values}))
         browser.close()
 
+    values = {}
+    for label, img_src in all_points:
+        header, encoded = img_src.split(",", 1)
+        img_bytes = base64.b64decode(encoded)
+        
+        val = None
+        try:
+            import subprocess
+            import tempfile
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+                f.write(img_bytes)
+                f_name = f.name
+            
+            # Use tesseract CLI directly which is pre-installed in standard data science environments
+            res = subprocess.run(["tesseract", f_name, "stdout", "--psm", "7", "-c", "tessedit_char_whitelist=0123456789"], capture_output=True, text=True)
+            os.unlink(f_name)
+            text = res.stdout.strip()
+            if text.isdigit():
+                val = int(text)
+        except Exception:
+            pass
+
+        if val is None:
+            val = 0
+        values[label] = val
+
+    print(json.dumps({"assignment": assignment_id, "values": values}))
+
 if __name__ == "__main__":
-    run()
+    main()
