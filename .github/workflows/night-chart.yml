@@ -42,6 +42,7 @@ jobs:
           GA6_EMAIL: ${{ secrets.GA6_EMAIL }}
           GA6_QUIZSIGN: ${{ secrets.GA6_QUIZSIGN }}
           AIPIPE_TOKEN: ${{ secrets.AIPIPE_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           MODEL: google/gemini-2.5-flash
           RUN_MINUTES: "350"
         run: python agent/night_agent.py
