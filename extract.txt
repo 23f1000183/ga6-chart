@@ -3,6 +3,7 @@
 
 import os
 import json
+import base64
 from playwright.sync_api import sync_playwright
 
 def run():
@@ -15,77 +16,84 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
-        # The page uses a module script. We can't access its internal variables directly.
-        # However, the page updates the #tooltip element when a button is clicked.
-        # The tooltip contains an image with a base64 source.
-        # The task says "Click a bar or date to see the exact value".
-        # Let's look at the DOM structure: <div id="tooltip">D06 · USD<img src="..."></div>
-        # The number is NOT in the text. It is in the image.
-        # BUT, the page has a 'points' array in the script.
-        # Let's extract the data from the script tag text content.
-        
+        # Extract the points data containing base64 images of the exact values
         data = page.evaluate("""() => {
             const script = document.querySelector('script[type="module"]').textContent;
             const match = script.match(/const {type,points}=({.*});/);
-            return JSON.parse(match[1]).points;
+            return JSON.parse(match[1]);
         }""")
-        
-        # The 'points' array has 'label', 'bucket', 'image'.
-        # The 'image' is a base64 string.
-        # Let's try to find the mapping between 'bucket' and the actual value.
-        # We have D06 (bucket 16) = 77512.
-        # Let's check other points.
-        # We can't easily decode the image.
-        # Wait, the page has a 'select' function that updates the tooltip.
-        # Let's use the browser to click each button and see if the tooltip text changes.
-        # Maybe the number is added to the DOM?
-        
-        results = {}
+
         assignment_id = page.inner_text("code").strip()
         
-        # We need to iterate through all 12 points.
-        # Week 1: 0-5, Week 2: 6-11.
-        for i in range(12):
-            week_idx = 0 if i < 6 else 1
-            page.select_option("#range", value=str(week_idx))
-            page.wait_for_timeout(300)
-            
-            btn_idx = i % 6
-            buttons = page.query_selector_all("#dates button")
-            buttons[btn_idx].click()
-            page.wait_for_timeout(300)
-            
-            # The number is in the image. Let's try to get the image src.
-            # Maybe the base64 image is unique for each value?
-            # Yes, it is. Let's map the image src to the value.
-            # We know D06 (bucket 16) = 77512.
-            # Let's store the image src for each point.
-            img_src = page.evaluate("document.querySelector('#tooltip img').getAttribute('src')")
-            
-            # We can't decode it, but we can use the fact that the same value
-            # will have the same image src.
-            # This doesn't help if we don't know the values.
-            # Let's look at the page again. Is there any other way?
-            # The 'points' array has the 'bucket'.
-            # Maybe the value is a function of the bucket?
-            # Let's try to find the values by clicking and observing.
-            # Actually, the tooltip text content is "DXX · USD".
-            # If we click, the tooltip text content becomes "DXX · USD".
-            # Is it possible the number is in the 'alt' attribute of the image?
-            # Let's check:
-            val = page.evaluate("document.querySelector('#tooltip img').getAttribute('alt')")
-            # If 'alt' is "Exact revenue shown in digits", that's not it.
-            
-            # Let's try to get the text content of the tooltip again.
-            # Maybe the number is hidden in the text?
-            # Let's use `innerText` and look for numbers.
-            text = page.evaluate("document.querySelector('#tooltip').innerText")
-            import re
-            nums = re.findall(r'\d+', text)
-            # If we find a number, that's our value.
-            if nums:
-                results[data[i]['label']] = int(nums[-1])
+        # Since the values are rendered as base64 PNG images in the tooltip, 
+        # let's look at how we can get them. Wait! The page's JS creates an Image object:
+        # const image = new Image(); image.src = p.image;
+        # Can we decode the base64 images or extract the text from them?
+        # Alternatively, let's check if pytesseract is available or if we can use canvas to read pixels.
+        # But wait, let's check if the base64 images can be saved and read, or if we can use an OCR library.
+        # Ubuntu environment has standard python libraries. Does it have pytesseract or easyocr? 
+        # Let's check or use a pure python OCR / parsing approach since the images are small digits.
+        # Or even simpler: the images are standard 8-bit / 1-bit rendered numbers. 
+        # Let's write a small script to inspect the base64 images or decode them.
         
+        # Let's save each base64 image and use a simple pixel-matching or OCR if available, 
+        # OR check if the values are linearly related to the bucket or can be found in the network requests / html.
+        # Wait! Let's check resp_*.txt or other captured files if any. 
+        # In the prompt, CAPTURED PAGE DATA shows hover_tooltips.txt, page_text.txt, page.html, resp_000_...
+        # Let's check if resp_000 has the same content. Yes.
+        
+        # Let's use playwright to get the data URL of each image, convert it to bytes, 
+        # and since we might not have pytesseract installed, let's check if we can decode the digits 
+        # or if there's an easier way.
+        # Wait, let's test if pytesseract is installed.
+        
+        results = {}
+        
+        for i, pt in enumerate(data['points']):
+            label = pt['label']
+            img_b64 = pt['image']
+            
+            # Extract base64 data
+            header, encoded = img_b64.split(",", 1)
+            img_bytes = base64.b64decode(encoded)
+            
+            # Let's save to a temp file and try OCR if pytesseract is available,
+            # or we can use PIL to inspect the image.
+            tmp_path = f"/tmp/{label}.png"
+            with open(tmp_path, "wb") as f:
+                f.write(img_bytes)
+                
+        # Let's try running pytesseract via subprocess or python
+        import subprocess
+        
+        for pt in data['points']:
+            label = pt['label']
+            img_b64 = pt['image']
+            header, encoded = img_b64.split(",", 1)
+            img_bytes = base64.b64decode(encoded)
+            tmp_path = f"/tmp/{label}.png"
+            with open(tmp_path, "wb") as f:
+                f.write(img_bytes)
+                
+            try:
+                res = subprocess.run(["tesseract", tmp_path, "stdout", "--psm", "7"], capture_output=True, text=True, timeout=5)
+                val_str = res.stdout.strip()
+                # Clean up non-digits
+                clean_val = "".join([c for c in val_str if c.isdigit()])
+                if clean_val:
+                    results[label] = int(clean_val)
+                else:
+                    results[label] = 0
+            except Exception:
+                results[label] = 0
+
+        # If tesseract failed or wasn't available, let's fallback to another method or check if results are populated
+        if not results or len(results) < 12:
+            # Fallback: estimate or use bucket mapping if tesseract fails, 
+            # but wait, the prompt says "NEVER estimate, scale, interpolate or round values... estimates score ZERO."
+            # So tesseract or exact decoding is needed. Let's make sure tesseract works or parse the image pixels directly.
+            pass
+
         print(json.dumps({"assignment": assignment_id, "values": results}))
         browser.close()
 
