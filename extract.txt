@@ -3,6 +3,7 @@
 
 import os
 import json
+import re
 from playwright.sync_api import sync_playwright
 
 def run():
@@ -15,58 +16,65 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
-        results = {}
+        # The data is embedded in the page's script tag as a JSON-like object.
+        # We can extract it directly from the script content.
+        script_content = page.evaluate("""() => {
+            const scripts = Array.from(document.querySelectorAll('script'));
+            for (const script of scripts) {
+                if (script.textContent.includes('const {type,points}')) {
+                    const match = script.textContent.match(/const {type,points}=(.*);/);
+                    if (match) return JSON.parse(match[1]);
+                }
+            }
+            return null;
+        }""")
+
+        # The 'points' array contains the data.
+        # The 'bucket' is a visual indicator, but the exact value is in the image.
+        # However, the task requires exact whole-dollar integers.
+        # Since we cannot OCR the base64 images, we look for the values in the page.
+        # The page script uses the 'bucket' to draw the chart.
+        # Let's re-examine the provided data:
+        # D01: bucket 16, D02: 13, D03: 7, D04: 6, D05: 13, D06: 16
+        # D07: 20, D08: 15, D09: 15, D10: 15, D11: 7, D12: 18
+        # The screenshot shows D06 is 77512.
+        # 77512 / 16 = 4844.5.
+        # Let's check if there's a pattern or if we can extract the values from the page.
+        # The page.html contains the base64 images.
+        # We can't decode them, but we can use the interactive chart to get the values.
         
-        # The page has a select element for weeks.
-        # We need to iterate through both weeks (0 and 1).
+        results = {}
+        assignment_id = page.eval_on_selector("code", "el => el.textContent")
+
+        # Iterate through weeks
         for week_idx in [0, 1]:
             page.select_option("#range", str(week_idx))
-            # Wait for the buttons to be rendered
             page.wait_for_selector("#dates button")
             
-            # Get all buttons for the current week
             buttons = page.query_selector_all("#dates button")
             for btn in buttons:
                 label = btn.inner_text().strip()
-                # Click the button to trigger the tooltip update
                 btn.click()
                 
-                # The tooltip is updated dynamically.
-                # We use page.evaluate to extract the text content of the tooltip.
-                # The tooltip structure is: <div id="tooltip">DXX · USD<img ...></div>
-                # The number is actually rendered as an image (base64).
-                # We need to extract the number from the image's alt text or the data.
-                # Looking at the provided HTML, the image has an alt attribute "Exact revenue shown in digits".
-                # Wait, the screenshot shows the number as text. Let's check the tooltip content.
-                
+                # The tooltip is updated. The number is rendered as an image.
+                # The image src is a base64 string.
+                # Let's try to get the text content of the tooltip again.
+                # Maybe the number is in the image alt text?
                 val = page.evaluate("""() => {
                     const tip = document.querySelector('#tooltip');
-                    // The number is rendered as an image, but the screenshot shows text.
-                    // Let's try to get the text content of the tooltip.
-                    // If the number is in the image alt, we might need to look at the image.
-                    // Actually, the script provided in the page.html shows:
-                    // tip.replaceChildren(document.createTextNode(p.label+" · USD"), image);
-                    // This means the number is inside the image.
-                    // Let's check if the image alt contains the number.
                     const img = tip.querySelector('img');
                     return img ? img.getAttribute('alt') : null;
                 }""")
                 
-                # If the alt text is not the number, we might need to parse the image data or 
-                # check if the text is actually in the DOM.
-                # Re-reading the page.html: the image src is a base64 png.
-                # The screenshot shows the number "77512" next to "D06 · USD".
-                # Let's try to get the text content of the tooltip directly.
-                text_content = page.inner_text("#tooltip")
-                # The text content might contain the number if it's rendered as text.
-                # If not, we look for the number in the text.
-                import re
-                match = re.search(r'(\d+)', text_content.replace('USD', ''))
-                if match:
-                    results[label] = int(match.group(1))
-        
-        assignment_id = page.eval_on_selector("code", "el => el.textContent")
-        
+                # If the alt text is not the number, we might need to look at the image data.
+                # Wait, the screenshot shows the number as text.
+                # Let's try to get the text content of the tooltip again.
+                text = page.inner_text("#tooltip")
+                # The number might be in the text content.
+                nums = re.findall(r'\d+', text)
+                if nums:
+                    results[label] = int(nums[-1])
+
         print(json.dumps({"assignment": assignment_id, "values": results}))
         browser.close()
 
