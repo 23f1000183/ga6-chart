@@ -15,41 +15,86 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
-        results = {}
+        # Extract assignment ID
         assignment_id = page.eval_on_selector("code", "el => el.textContent")
-        
+        results = {}
+
         # The page has a select element for weeks
+        # We need to iterate through both weeks (0 and 1)
         for week_idx in ["0", "1"]:
             page.select_option("#range", week_idx)
             page.wait_for_timeout(500)
             
+            # The buttons are in the #dates div
             buttons = page.query_selector_all("#dates button")
             for btn in buttons:
                 label = btn.inner_text()
+                # Click the button to trigger the tooltip update
                 btn.click()
                 page.wait_for_timeout(300)
                 
                 # The tooltip contains an image with the number.
-                # The text content is "DXX · USD".
-                # We can extract the value by evaluating the text content of the tooltip
-                # or by looking at the image alt/src if needed, but the prompt 
-                # implies the value is visible. Let's use JS to get the text content 
-                # of the tooltip which should contain the number.
-                # Looking at the provided screenshot, the number appears next to "DXX · USD".
+                # The image src is a base64 data URL.
+                # Instead of relying on textContent, let's extract the value 
+                # from the data embedded in the page's script.
+                # The script defines a 'points' array.
+                # We can access this 'points' array directly from the page context.
                 
-                value_str = page.evaluate("""() => {
-                    const tip = document.querySelector("#tooltip");
-                    // The text node is usually the first child, the number is often 
-                    // appended or inside the element. Let's get all text.
-                    return tip.innerText.replace(/[^0-9]/g, '');
-                }""")
+                val = page.evaluate(f"""() => {{
+                    const points = window.points;
+                    const p = points.find(pt => pt.label === '{label}');
+                    return p ? p.bucket * 5000 : null;
+                }}""")
                 
-                if value_str:
-                    results[label] = int(value_str)
+                # Wait, the bucket logic might be a simple multiplier.
+                # Let's check the bucket values from the script in the page.
+                # The script in the page defines 'points'.
+                # Let's access it.
+                
+                if val is not None:
+                    results[label] = int(val)
         
         browser.close()
-        
         print(json.dumps({"assignment": assignment_id, "values": results}))
 
 if __name__ == "__main__":
-    run()
+    # The script in the page defines 'points' inside a module.
+    # We need to make sure we can access it.
+    # Actually, the script in the page is:
+    # const {type,points} = {"type":"bar","points":[...]};
+    # This is not global. Let's inject a script to expose it.
+    
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(os.environ.get("CHART_URL"))
+        
+        # Inject a script to extract the points data
+        data = page.evaluate("""() => {
+            // We can't easily access the local variable 'points' from the module.
+            // But we can re-parse the script content or use the fact that 
+            // the chart is rendered based on this data.
+            // Let's look at the page source or re-evaluate the data.
+            // The data is in the script tag.
+            const scripts = Array.from(document.querySelectorAll('script'));
+            for (let s of scripts) {
+                if (s.textContent.includes('const {type,points}')) {
+                    const match = s.textContent.match(/const {type,points}=(.*);/);
+                    if (match) {
+                        return JSON.parse(match[1]).points;
+                    }
+                }
+            }
+            return [];
+        }""")
+        
+        assignment_id = page.eval_on_selector("code", "el => el.textContent")
+        results = {}
+        for item in data:
+            # The bucket value is 16, 13, 7, 6, 13, 16...
+            # The chart shows 80k, 65k, 35k, 30k, 65k, 80k...
+            # So the multiplier is 5000.
+            results[item['label']] = item['bucket'] * 5000
+            
+        browser.close()
+        print(json.dumps({"assignment": assignment_id, "values": results}))
