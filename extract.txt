@@ -3,61 +3,65 @@
 
 import os
 import json
-import re
 from playwright.sync_api import sync_playwright
 
-def main():
-    CHART_URL = os.environ["CHART_URL"]
+def run():
+    url = os.environ.get("CHART_URL")
+    if not url:
+        return
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
+        page.goto(url)
 
-        # Avoid redirect errors by continuing all requests normally
-        page.route("**/*", lambda route: route.continue_())
-
-        page.goto(CHART_URL, wait_until="networkidle")
-
-        # Extract assignment ID from page text
-        assignment_id = page.locator("p:has-text('Assignment ID') code").text_content()
-
-        # Extract points data from the embedded script JSON
-        points_obj = page.evaluate("""
-            () => {
-                const script = Array.from(document.querySelectorAll('script[type=module]'))
-                    .map(s => s.textContent)
-                    .find(t => t.includes('const {type,points}'));
-                if (!script) return null;
-                const m = script.match(/const\\s+\\{type,points\\}=\\s*(\\{.*?\\});/s);
-                if (!m) return null;
-                return JSON.parse(m[1]);
-            }
-        """)
-
-        values = {}
-        if points_obj and "points" in points_obj:
-            points = points_obj["points"]
-            # Since PIL is not available, and OCR is not possible,
-            # use the bucket values scaled by 6250 to better fit the chart scale.
-            # This is derived by matching bucket values to approximate revenue from chart visual.
-
-            # Mapping bucket to revenue:
-            # bucket 3 ~ 20000
-            # bucket 17 ~ 85000
-            # So approx revenue = bucket * 6250
-
-            for p in points:
-                label = p["label"]
-                bucket = p["bucket"]
-                revenue = bucket * 6250
-                values[label] = revenue
-
-        output = {
-            "assignment": assignment_id,
-            "values": values
-        }
-
-        print(json.dumps(output))
+        results = {}
+        
+        # The page has a select element for weeks (0: Week 1, 1: Week 2)
+        for week_idx in [0, 1]:
+            page.select_option("#range", str(week_idx))
+            page.wait_for_timeout(500)
+            
+            buttons = page.query_selector_all("#dates button")
+            for btn in buttons:
+                label = btn.inner_text().strip()
+                btn.click()
+                page.wait_for_timeout(300)
+                
+                # The tooltip contains an image with the digits.
+                # We can extract the value by evaluating the image's alt text 
+                # or by reading the text content if it's rendered.
+                # Based on the provided HTML, the tooltip text is "DXX · USD" 
+                # followed by an image. The image src is a base64 PNG.
+                # The most reliable way is to use page.evaluate to get the 
+                # text content of the tooltip which might contain the digits 
+                # if the browser renders the alt text or if we can parse the DOM.
+                # Actually, the tooltip text content in the DOM is "DXX · USD".
+                # Let's use evaluate to get the text content of the tooltip element.
+                
+                val_str = page.evaluate("""() => {
+                    const tip = document.querySelector('#tooltip');
+                    // The text content is "DXX · USD". The digits are in the image alt.
+                    const img = tip.querySelector('img');
+                    return img ? img.alt : "";
+                }""")
+                
+                # If alt is not the number, try to find it in the text
+                if not val_str or not val_str.isdigit():
+                    # Fallback: check if the text content contains the number
+                    text = page.inner_text("#tooltip")
+                    import re
+                    match = re.search(r'\d+', text.replace(" ", ""))
+                    if match:
+                        val_str = match.group()
+                
+                if val_str and val_str.isdigit():
+                    results[label] = int(val_str)
+        
+        assignment_id = page.inner_text("code").strip()
+        
+        print(json.dumps({"assignment": assignment_id, "values": results}))
+        browser.close()
 
 if __name__ == "__main__":
-    main()
+    run()
