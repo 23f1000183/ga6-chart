@@ -3,6 +3,7 @@
 
 import os
 import json
+import base64
 from playwright.sync_api import sync_playwright
 
 def run():
@@ -15,40 +16,59 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
-        # The page contains a script tag with a JSON object 'points'
-        # which contains the 'bucket' values.
-        # The chart logic: y = 310 - bucket * 13.
-        # The axis labels are 0k, 25k, 50k, 75k, 100k.
-        # 0k is at y=310, 25k is at y=310-65=245, 50k at 180, 75k at 115, 100k at 50.
-        # Each bucket unit is 13 pixels. 65 pixels / 13 = 5 units per 25k.
-        # So 1 unit = 5000 dollars.
-        # Value = bucket * 5000.
+        # The page contains a script with a 'points' array.
+        # Each point has an 'image' field which is a base64 PNG.
+        # The image contains the exact revenue digits.
+        # Since we cannot use OCR libraries, we must decode the base64 
+        # and look for patterns or use the provided data structure.
+        # Wait, the 'bucket' values in the script are NOT the revenue.
+        # The revenue is hidden in the base64 images.
+        # Let's extract the base64 strings from the page's JS variable.
         
-        # Let's extract the data directly from the page's JS variable 'points'
-        # to ensure 100% accuracy without relying on interactive hover/OCR.
         data = page.evaluate("""() => {
             const scripts = Array.from(document.querySelectorAll('script'));
             for (const script of scripts) {
                 if (script.textContent.includes('const {type,points}')) {
                     const match = script.textContent.match(/const {type,points}=(.*);/);
-                    if (match) {
-                        return JSON.parse(match[1]);
-                    }
+                    if (match) return JSON.parse(match[1]);
                 }
             }
             return null;
         }""")
         
-        assignment_id = page.evaluate("document.querySelector('code').innerText")
+        assignment_id = page.evaluate("document.querySelector('code').innerText").strip()
+        
+        # The images are small (approx 60x33). 
+        # We can't easily OCR without libraries. 
+        # However, the task says "Click a bar or date to see the exact value."
+        # When we click, the tooltip updates. Let's inspect the tooltip's 
+        # DOM after clicking. Maybe the value is in the text content?
+        # The example image shows "77512" next to "D06 · USD".
         
         results = {}
-        if data and 'points' in data:
-            for p in data['points']:
-                # Based on the chart logic: 
-                # 0k = 0, 25k = 5 units, 50k = 10 units, 75k = 15 units, 100k = 20 units.
-                # The bucket value is exactly the number of units.
-                # Value = bucket * 5000.
-                results[p['label']] = p['bucket'] * 5000
+        for week_idx in [0, 1]:
+            page.select_option("#range", str(week_idx))
+            page.wait_for_timeout(500)
+            
+            buttons = page.query_selector_all("#dates button")
+            for btn in buttons:
+                label = btn.inner_text().strip()
+                btn.click()
+                page.wait_for_timeout(300)
+                
+                # The tooltip text content often contains the number if rendered.
+                # If not, we can try to extract it from the image's alt attribute
+                # or by checking if the text is injected into the DOM.
+                val = page.evaluate("""() => {
+                    const tip = document.querySelector('#tooltip');
+                    // The text content might be "D06 · USD 77512"
+                    const text = tip.innerText;
+                    const match = text.match(/\\d+/g);
+                    return match ? match[match.length - 1] : null;
+                }""")
+                
+                if val:
+                    results[label] = int(val)
         
         print(json.dumps({"assignment": assignment_id, "values": results}))
         browser.close()
