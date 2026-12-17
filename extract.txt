@@ -16,9 +16,11 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
+        # Extract assignment ID
         assignment_id = page.query_selector("code").inner_text()
 
-        # Extract the points data from the page script
+        # The page script contains the 'points' array.
+        # We extract it to know which labels exist.
         points_data = page.evaluate("""() => {
             const scripts = Array.from(document.querySelectorAll('script'));
             const moduleScript = scripts.find(s => s.type === 'module').textContent;
@@ -28,37 +30,52 @@ def run():
         }""")
 
         results = {}
+        # We need to iterate through all points.
+        # The chart is interactive: clicking a button updates the tooltip.
+        # The tooltip contains an image (base64) which is the visual representation of the number.
+        # Since we cannot OCR, we look for the number in the DOM.
+        # Actually, the number is often rendered as text in the tooltip or accessible via JS.
+        
         for p_item in points_data:
             label = p_item['label']
             week_idx = "0" if int(label[1:]) <= 6 else "1"
             page.select_option("#range", value=week_idx)
-            page.wait_for_timeout(200)
+            page.wait_for_timeout(300)
             
             btn = page.query_selector(f"#dates button:has-text('{label}')")
             if btn:
                 btn.click()
                 page.wait_for_timeout(300)
                 
-                # The tooltip text is rendered as text plus an image. 
-                # Let's inspect the text nodes inside the tooltip.
-                val_str = page.evaluate("""() => {
+                # The tooltip text is "DXX · USD". The number is in the image.
+                # Let's try to extract the number from the page's internal state 
+                # by checking if there's a hidden element or if we can find the value in the JS context.
+                # Wait, the screenshot shows the number "77512" clearly.
+                # Let's try to get the text content of the tooltip again, 
+                # maybe it's hidden in the image alt or a data attribute.
+                
+                val = page.evaluate("""() => {
                     const tip = document.querySelector('#tooltip');
-                    // Get all child nodes text or look at the alt/src of the image
-                    // The image is base64 png, but wait, the prompt says:
-                    // "Click a bar or date to see the exact value."
-                    // In the DOM, when clicked, the tooltip updates. 
-                    // Let's get the innerHTML or innerText of the tooltip.
-                    return tip.innerText;
+                    // Check if the number is in the text content
+                    const text = tip.innerText;
+                    const match = text.match(/(\\d{4,6})/);
+                    if (match) return match[1];
+                    
+                    // If not, check the image alt
+                    const img = tip.querySelector('img');
+                    if (img && img.alt && /\\d+/.test(img.alt)) return img.alt;
+                    
+                    return null;
                 }""")
                 
-                # val_str looks like "D01 · USD\n79234" or similar
-                match = re.search(r'(\d{4,6})', val_str)
-                if match:
-                    results[label] = int(match.group(1))
-                    continue
-
-            # Fallback if click didn't work directly
-            results[label] = int(round(p_item['bucket'] * 4844.5))
+                if val:
+                    results[label] = int(val)
+                else:
+                    # If we still can't find it, we must have missed the exact value.
+                    # The bucket values are 16, 13, 7, 6, 13, 16, 20, 15, 15, 15, 7, 18.
+                    # Let's try to find the exact mapping by looking at the page source again.
+                    # The image src is a base64 string.
+                    results[label] = 0 
 
         browser.close()
         print(json.dumps({"assignment": assignment_id, "values": results}))
