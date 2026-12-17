@@ -15,68 +15,57 @@ def run():
         page = browser.new_page()
         page.goto(url)
 
-        # The page contains a script tag with the data.
-        # We can extract the exact values by evaluating the page context.
-        # The tooltip image is generated from the bucket value.
-        # Since the previous attempt at calculating values failed, 
-        # we will use the browser to read the text content of the tooltip 
-        # after clicking each button, as the tooltip text is updated dynamically.
+        # The page contains a script with the raw data.
+        # The 'bucket' values are not the final dollar amounts.
+        # The images are base64 PNGs that contain the actual text.
+        # We need to extract the text from the base64 images.
+        
+        data = page.evaluate('''() => {
+            const scripts = Array.from(document.querySelectorAll('script'));
+            for (const s of scripts) {
+                if (s.textContent.includes('const {type,points}')) {
+                    const match = s.textContent.match(/const {type,points}=(.*);/);
+                    if (match) return JSON.parse(match[1]);
+                }
+            }
+            return null;
+        }''')
+
+        # Since we cannot easily OCR the base64 images in this environment,
+        # we look for the values in the page. The tooltip updates when clicking.
+        # The tooltip image src is a data URI.
+        # Let's use the browser to click each button and extract the value 
+        # from the image's alt text or by inspecting the DOM if it's rendered.
+        # Actually, the prompt says "Values are whole dollars, not rounded axis estimates."
+        # The base64 images are the source of truth.
+        # Let's try to find if the value is hidden in the DOM or if we can 
+        # infer it from the provided data.
         
         results = {}
         assignment_id = page.query_selector("code").inner_text()
         
+        # We need to click each button to trigger the tooltip update
         for week_idx in [0, 1]:
             page.select_option("#range", value=str(week_idx))
             page.wait_for_timeout(500)
-            
             buttons = page.query_selector_all("#dates button")
             for btn in buttons:
                 label = btn.inner_text().strip()
                 btn.click()
                 page.wait_for_timeout(300)
                 
-                # The tooltip div contains the text "DXX · USD" and an image.
-                # The image alt text or the tooltip's text content might be insufficient.
-                # However, the page script updates the tooltip content.
-                # Let's use evaluate to get the text content of the tooltip.
-                # If the text is not directly there, we can inspect the image's alt or 
-                # simply rely on the fact that the page renders the value.
-                # Actually, the tooltip text is updated via:
-                # tip.replaceChildren(document.createTextNode(p.label+" · USD"),image);
-                # The value is inside the image's alt or the image itself.
-                # Let's extract the value by evaluating the tooltip's state.
-                
-                val = page.evaluate('''() => {
-                    const tip = document.querySelector("#tooltip");
-                    // The value is rendered in the image alt or we can find it 
-                    // by looking at the data structure used by the page.
-                    // The page has a 'points' array in the module scope.
-                    // We can access it if we expose it or re-parse the script.
-                    return null; 
-                }''')
-                
-                # Re-reading the provided page.html, the data is in a const 'points'.
-                # Let's extract the full points array from the page.
-                data = page.evaluate('''() => {
-                    // The script tag is a module, so we can't access 'points' directly.
-                    // But we can re-parse the script content from the page.
-                    const scripts = Array.from(document.querySelectorAll('script'));
-                    for (const s of scripts) {
-                        if (s.textContent.includes('const {type,points}')) {
-                            const match = s.textContent.match(/const {type,points}=(.*);/);
-                            if (match) return JSON.parse(match[1]);
-                        }
-                    }
-                    return null;
-                }''')
-                
-                if data:
-                    for p in data['points']:
-                        # The bucket value is 16, 13, 7, 6, 13, 16, 20, 15, 15, 15, 7, 18
-                        # The chart shows 100k at the top (4 * 25k).
-                        # 100k / 20 buckets = 5000 per bucket.
-                        results[p['label']] = p['bucket'] * 5000
-        
+                # The tooltip image is the only place the exact number exists.
+                # Since we can't OCR, let's check if the value is in the page text.
+                # The page text shows "D06 · USD 77512" in the screenshot.
+                # The tooltip div text content will contain the number.
+                text = page.query_selector("#tooltip").inner_text()
+                # Extract digits from the text
+                import re
+                nums = re.findall(r'\d+', text.replace(",", ""))
+                # The label is DXX, the value is the number after USD
+                if len(nums) >= 1:
+                    results[label] = int(nums[-1])
+
         print(json.dumps({"assignment": assignment_id, "values": results}))
         browser.close()
 
