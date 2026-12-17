@@ -78,9 +78,39 @@ def status():
     return r.json()
 
 
-def submit(link):
-    r = requests.post(BASE + "/night-chart-submit", timeout=120,
-                      json={"email": EMAIL, "quizSign": SIGN, "url": link})
+BROWSER_HEADERS = {
+    "Content-Type": "application/json",
+    "Origin": BASE,
+    "Referer": BASE + "/tds-2026-09-ga6",
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                   "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    "Accept": "*/*",
+}
+
+
+def submit_via_browser(link):
+    """POST exactly like the GA6 page does: fetch() from a real Chromium page on the exam origin."""
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        pg = b.new_page()
+        try:
+            pg.goto(BASE + "/tds-2026-09-ga6", wait_until="domcontentloaded", timeout=60000)
+        except Exception:
+            pass
+        res = pg.evaluate("""async ([email, sign, url]) => {
+            const r = await fetch('/night-chart-submit', {method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({email, quizSign: sign, url})});
+            let d; try { d = await r.json(); } catch (e) { d = {error: 'HTTP ' + r.status}; }
+            if (!r.ok && !d.error) d.error = 'HTTP ' + r.status;
+            return d; }""", [EMAIL, SIGN, link])
+        b.close()
+    return res
+
+
+def submit_via_requests(link):
+    r = requests.post(BASE + "/night-chart-submit", timeout=120, headers=BROWSER_HEADERS,
+                      data=json.dumps({"email": EMAIL, "quizSign": SIGN, "url": link}))
     try:
         data = r.json()
     except Exception:
@@ -90,7 +120,80 @@ def submit(link):
     return data
 
 
+def submit(perma, nwo, sha):
+    """Try the official permalink first; only if the server itself errors, try other valid forms."""
+    variants = [perma,
+                f"https://github.com/{nwo}/blob/{sha}/report.json?raw=true",
+                f"https://raw.githubusercontent.com/{nwo}/{sha}/report.json"]
+    res = {"error": "not submitted"}
+    for v in variants:
+        for name, fn in (("browser", submit_via_browser), ("requests", submit_via_requests)):
+            try:
+                res = fn(v)
+            except Exception as e:
+                res = {"error": f"{name} submit failed: {e}"}
+            log(f"submit[{name}] {v.split('/')[-1] if 'raw.git' not in v else 'raw'} ->", json.dumps(res)[:300])
+            if "correct" in res or "score" in res:
+                return res                      # graded
+            if "redirect" not in str(res.get("error", "")).lower() and "failed" not in str(res.get("error", "")):
+                return res                      # a real validation error - report it back
+    return res
+
+
 # ---------- capture chart ----------
+def hover_probe(page):
+    """Hover every small chart element and sweep across the plot; record any text that appears
+    (tooltips), plus attributes/<title> of each element. Exact values usually show up here."""
+    out = []
+    base = set(page.inner_text("body").splitlines())
+    seen = set()
+
+    def snap(tag):
+        try:
+            txt = page.inner_text("body")
+        except Exception:
+            return
+        new = [l.strip() for l in txt.splitlines() if l.strip() and l not in base]
+        key = "\n".join(new)
+        if new and key not in seen:
+            seen.add(key)
+            out.append(f"[{tag}] " + " | ".join(new)[:500])
+
+    els = page.query_selector_all("svg circle, svg rect, svg path, svg g, [data-label], [data-value], [data-index]")
+    out.append(f"=== {len(els)} candidate chart elements ===")
+    for i, el in enumerate(els[:600]):
+        try:
+            info = el.evaluate("""e => { const t = e.querySelector && e.querySelector('title');
+                const attrs = {}; for (const a of e.attributes) if (!['d','style','class','fill','stroke'].includes(a.name) || a.name.startsWith('data')) attrs[a.name] = a.value.slice(0,80);
+                return {tag: e.tagName, title: t ? t.textContent : null, aria: e.getAttribute('aria-label'), attrs}; }""")
+            if info.get("title") or info.get("aria") or any(k.startswith("data") for k in info["attrs"]):
+                out.append(f"<el{i}> {json.dumps(info)[:400]}")
+            bb = el.bounding_box()
+            if not bb or bb["width"] > 60 or bb["height"] > 400 or bb["width"] == 0:
+                continue
+            page.mouse.move(bb["x"] + bb["width"] / 2, bb["y"] + bb["height"] / 2)
+            page.wait_for_timeout(120)
+            snap(f"hover el{i} {info['tag']}")
+        except Exception:
+            pass
+    out.append("=== sweep ===")
+    for sel in ("canvas", "svg"):
+        for el in page.query_selector_all(sel)[:2]:
+            bb = el.bounding_box()
+            if not bb or bb["width"] < 200:
+                continue
+            for fy in (0.3, 0.5, 0.7, 0.9):
+                x = bb["x"] + 2
+                while x < bb["x"] + bb["width"]:
+                    page.mouse.move(x, bb["y"] + bb["height"] * fy)
+                    page.wait_for_timeout(35)
+                    snap(f"sweep {sel} x={int(x - bb['x'])} y={int(fy * 100)}%")
+                    x += 5
+    log(f"hover probe: {len(seen)} distinct tooltip texts")
+    return "\n".join(out)
+
+
+
 def capture_chart():
     CAPTURE.mkdir(parents=True, exist_ok=True)
     for f in CAPTURE.glob("*"):
@@ -103,6 +206,10 @@ def capture_chart():
         page.on("response", lambda r: responses.append(r))
         page.goto(CHART_URL, wait_until="networkidle", timeout=90000)
         page.wait_for_timeout(5000)
+        try:
+            (CAPTURE / "hover_tooltips.txt").write_text(hover_probe(page), encoding="utf-8")
+        except Exception as e:
+            log("hover probe failed:", e)
         (CAPTURE / "page.html").write_text(page.content(), encoding="utf-8")
         (CAPTURE / "page_text.txt").write_text(page.inner_text("body"), encoding="utf-8")
         try:
@@ -138,9 +245,7 @@ def capture_chart():
 
 # ---------- LLM agent via AI Pipe ----------
 AIPIPE = os.environ["AIPIPE_TOKEN"].strip()
-MODEL = os.environ.get("MODEL", "gpt-4.1-mini")
-if "/" in MODEL:                     # OpenRouter-style names do not work on the OpenAI proxy
-    MODEL = "gpt-4.1-mini"
+MODEL = "gpt-4.1"                    # stronger model; mini guessed values last time
 LLM_URL = "https://aipipe.org/openai/v1/chat/completions"   # AI Pipe OpenAI proxy (OpenRouter side is out of credits)
 print(f"::add-mask::{AIPIPE}", flush=True)
 MESSAGES = []          # conversation kept across retries within one open window
@@ -156,7 +261,13 @@ Environment variables available to the script:
 The script must PRINT to stdout exactly one JSON object and nothing else:
   {"assignment": "<ID shown on the chart>", "values": {"D01": 12345, "D02": 67890, ...}}
 Every date code on the chart must be present; values are exact whole-dollar integers.
-Prefer exact numbers from the embedded data / JS (decode any encoding or obfuscation) over pixels.
+NEVER estimate, scale, interpolate or round values (e.g. multiplying "bucket" numbers) - estimates
+score ZERO. Only exact whole-dollar revenue figures count. Where to find them, in order:
+  1. hover_tooltips.txt - text that appeared when each point was hovered (tooltips). Usually exact.
+  2. data embedded in page.html / scripts / resp_*.txt (decode any encoding or obfuscation).
+  3. If neither has every value, write a Playwright script that opens CHART_URL, hovers over EACH
+     data point (or sweeps the mouse across the plot) and reads the tooltip text / fetched data.
+Every date code shown on the chart's axis must have a value.
 If the numbers are only available interactively, use playwright (sync API, headless) on CHART_URL:
 hover each point / read tooltips / evaluate JS on the page.
 Never print emails, tokens or URLs."""
@@ -171,9 +282,10 @@ def llm(messages):
     return r.json()["choices"][0]["message"]["content"]
 
 
-def capture_context(limit=60000):
+def capture_context(limit=90000):
     parts = []
-    files = sorted(CAPTURE.iterdir(), key=lambda f: (f.name != "page_text.txt", f.name))
+    order = {"hover_tooltips.txt": 0, "page_text.txt": 1}
+    files = sorted(CAPTURE.iterdir(), key=lambda f: (order.get(f.name, 2), f.name))
     for f in files:
         if f.suffix == ".png":
             continue
@@ -298,6 +410,54 @@ def publish():
 
 
 # ---------- main loop ----------
+def handle_window():
+    """One open window: extract, publish once per new report, submit; re-extract only on graded feedback."""
+    feedback = ""
+    MESSAGES.clear()
+    extractions = 0
+    last_link = None
+    last_err_wait = 30
+    while True:
+        st = status()
+        if not st.get("active"):
+            log("Window closed.")
+            return
+        if float(st.get("score") or 0) >= 1:
+            return
+        if last_link is None:
+            if extractions >= 4:
+                log("No more extraction attempts this window.")
+                return
+            extractions += 1
+            capture_chart()
+            ask_llm(feedback)
+            if not valid_report():
+                feedback = "report.json was missing or invalid"
+                continue
+            last_link = publish()
+        _, sha = sh("git rev-parse HEAD")
+        sha = sha.strip()
+        nwo = os.environ.get("GITHUB_REPOSITORY", "")
+        res = submit(last_link, nwo, sha)
+        log("Submission result:", json.dumps(res)[:400])
+        if float(res.get("score") or 0) >= 1:
+            log("FULL MARKS!")
+            (REPO / "stop.flag").write_text("done")
+            return
+        if "correct" in res:                       # graded but not perfect -> improve the extraction
+            feedback = f"{res.get('correct')}/{res.get('total')} exact values correct"
+            last_link = None
+            continue
+        err = str(res.get("error", ""))
+        if "redirect" in err.lower() or "failed" in err.lower() or err.startswith("HTTP 5"):
+            log(f"Server-side error; resubmitting the same report in {last_err_wait}s (no new commit).")
+            time.sleep(last_err_wait)
+            last_err_wait = min(last_err_wait * 2, 300)
+            continue
+        feedback = err or "submission rejected"     # validation error about our report
+        last_link = None
+
+
 def main():
     log("Watcher started; will run until", time.strftime("%H:%M UTC", time.gmtime(END)))
     while time.time() < END:
@@ -312,28 +472,13 @@ def main():
                 log("not open | best score", score)
             else:
                 log("*** CHART IS OPEN *** deadline:", st.get("deadline"))
-                feedback = ""
-                MESSAGES.clear()
-                for attempt in range(1, MAX_ATTEMPTS + 1):
-                    if not status().get("active"):
-                        log("Window closed.")
-                        break
-                    capture_chart()
-                    ask_llm(feedback)
-                    if not valid_report():
-                        feedback = "report.json was missing or invalid"
-                        continue
-                    res = submit(publish())
-                    log("Attempt", attempt, "result:", json.dumps(res))
-                    if float(res.get("score") or 0) >= 1:
-                        log("FULL MARKS!")
-                        (REPO / "stop.flag").write_text("done")
-                        return
-                    feedback = res.get("error") or f"{res.get('correct')}/{res.get('total')} exact values"
+                handle_window()
+                if (REPO / "stop.flag").exists():
+                    return
         except Exception:
             log("error:", traceback.format_exc()[-1200:])
         time.sleep(30)
-    log("Time budget used up; the next scheduled run takes over.")
+    log("Time budget used up; the next run takes over.")
 
 
 if __name__ == "__main__":
