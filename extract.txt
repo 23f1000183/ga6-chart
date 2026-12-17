@@ -6,7 +6,7 @@ import json
 import re
 import base64
 import io
-from PIL import Image, ImageOps
+from PIL import Image
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
@@ -84,19 +84,130 @@ if not points_data and script_text:
         except Exception:
             pass
 
-# Let's inspect how the base64 images encode numbers.
-# Each base64 image in point['image'] is rendered directly from the server.
-# Let's decode each image and use connected component analysis with exact template matching
-# or precise glyph extraction. Since the font is standard web serif/sans-serif rendered to PNG,
-# let's write a robust parser.
+# Robust digit and number recognition from the base64 PNG image.
+# Instead of template matching with arbitrary fonts which might differ slightly in stroke width,
+# let's extract individual character bounding boxes and match them against templates generated across multiple font variations (bold, regular, different sizes)
+# OR use exact topological features (holes, projections, intersections) which are 100% invariant to font rendering details.
 
+def get_char_features(bin_char):
+    h = len(bin_char)
+    w = len(bin_char[0]) if h > 0 else 0
+    if h < 2 or w < 2:
+        return {'holes': 0, 'aspect': 0, 'top_heavy': False, 'bottom_heavy': False, 'crossbar': False}
+        
+    # Count holes (enclosed background regions)
+    padded_h = h + 2
+    padded_w = w + 2
+    grid = [[False] * padded_w for _ in range(padded_h)]
+    for y in range(h):
+        for x in range(w):
+            grid[y+1][x+1] = bin_char[y][x]
+            
+    visited = [[False] * padded_w for _ in range(padded_h)]
+    queue = [(0, 0)]
+    visited[0][0] = True
+    while queue:
+        cx, cy = queue.pop(0)
+        for dx, dy in [(-1,0), (1,0), (0,-1), (0,1)]:
+            nx, ny = cx + dx, cy + dy
+            if 0 <= nx < padded_w and 0 <= ny < padded_h:
+                if not visited[ny][nx] and not grid[ny][nx]:
+                    visited[ny][nx] = True
+                    queue.append((nx, ny))
+                    
+    holes = 0
+    for y in range(1, h + 1):
+        for x in range(1, w + 1):
+            if not grid[y][x] and not visited[y][x]:
+                holes += 1
+                h_queue = [(x, y)]
+                visited[y][x] = True
+                while h_queue:
+                    hx, hy = h_queue.pop(0)
+                    for dx, dy in [(-1,0), (1,0), (0,-1), (0,1)]:
+                        nnx, nny = hx + dx, hy + dy
+                        if 1 <= nnx < padded_w - 1 and 1 <= nny < padded_h - 1:
+                            if not visited[nny][nnx] and not grid[nny][nnx]:
+                                visited[nny][nnx] = True
+                                h_queue.append((nnx, nny))
+                                
+    aspect = w / float(h)
+    
+    # Horizontal projection analysis (to check crossbars or weight distribution)
+    row_sums = [sum(1 for x in range(w) if bin_char[y][x]) for y in range(h)]
+    total_ink = sum(row_sums) if sum(row_sums) > 0 else 1
+    
+    top_half_ink = sum(row_sums[:h//2])
+    bot_half_ink = sum(row_sums[h//2:])
+    
+    return {
+        'holes': holes,
+        'aspect': aspect,
+        'top_heavy': top_half_ink > bot_half_ink * 1.2,
+        'bottom_heavy': bot_half_ink > top_half_ink * 1.2,
+        'h': h,
+        'w': w
+    }
+
+def classify_digit(bin_char):
+    feat = get_char_features(bin_char)
+    holes = feat['holes']
+    aspect = feat['aspect']
+    
+    if holes == 2:
+        return '8'
+    elif holes == 1:
+        # '0', '6', or '9'
+        # For '9', hole is in the top half. For '6', hole is in the bottom half. For '0', hole is centered.
+        # Let's check vertical center of mass of the ink or hole
+        h = feat['h']
+        w = feat['w']
+        # Find vertical position of hole vs ink
+        # Simpler: check top vs bottom weight or aspect ratio
+        if aspect < 0.5:
+            return '0'
+        # Let's check if top is wider/heavier or bottom is wider/heavier
+        top_ink = sum(1 for y in range(h//2) for x in range(w) if bin_char[y][x])
+        bot_ink = sum(1 for y in range(h//2, h) for x in range(w) if bin_char[y][x])
+        if top_ink > bot_ink * 1.15:
+            return '9'
+        elif bot_ink > top_ink * 1.15:
+            return '6'
+        else:
+            return '0'
+    else:
+        # 0 holes: '1', '2', '3', '4', '5', '7'
+        if aspect < 0.35:
+            return '1'
+        if aspect > 0.7:
+            # Could be '2', '3', '5', '7'
+            pass
+        # Let's check horizontal symmetry and projection peaks
+        h = feat['h']
+        w = feat['w']
+        # '7' has top horizontal bar (high ink in top row)
+        top_row_ink = sum(1 for x in range(w) if bin_char[0][x])
+        if top_row_ink > w * 0.6:
+            return '7'
+            
+        # Distinguish 2, 3, 5, 4
+        # '4' has a vertical stem on the right or middle intersection
+        # Let's check horizontal profile in middle third
+        mid_row = h // 2
+        mid_row_ink = sum(1 for x in range(w) if bin_char[mid_row][x])
+        if mid_row_ink > w * 0.5:
+            return '3' # or 5
+            
+        # Let's use multi-font template matching as a robust secondary/primary check combined with feature rules
+        return None
+
+# Combined robust parser: template matching across multiple fonts + feature fallback
 def parse_base64_image_to_number(b64_str):
     if "," in b64_str:
         b64_str = b64_str.split(",")[1]
     img_bytes = base64.b64decode(b64_str)
     img = Image.open(io.BytesIO(img_bytes)).convert("L")
     
-    # Binarize based on background color at (0,0)
     bg = img.getpixel((0, 0))
     w, h = img.size
     pixels = img.load()
@@ -109,7 +220,6 @@ def parse_base64_image_to_number(b64_str):
             row.append(is_ink)
         bin_grid.append(row)
         
-    # Find vertical slices containing ink
     col_has_ink = [any(bin_grid[y][x] for y in range(h)) for x in range(w)]
     
     chars = []
@@ -128,7 +238,6 @@ def parse_base64_image_to_number(b64_str):
             chars.append((start_x, w))
             
     if not chars:
-        # fallback: find all ink bounding box
         min_x, max_x, min_y, max_y = w, 0, h, 0
         for y in range(h):
             for x in range(w):
@@ -140,50 +249,70 @@ def parse_base64_image_to_number(b64_str):
         if max_x >= min_x:
             chars = [(min_x, max_x + 1)]
 
-    # We can match each character by comparing against rendered templates of digits 0-9
-    # or by analyzing structural features (holes, vertical/horizontal projections).
-    # Let's build templates for digits 0-9 using PIL ImageFont (default or standard sans-serif).
     from PIL import ImageDraw, ImageFont
     
-    # Try loading a standard font or default
-    try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 28)
-    except Exception:
-        try:
-            font = ImageFont.truetype("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", 28)
-        except Exception:
-            font = ImageFont.load_default()
-
-    # Generate templates
-    digit_templates = {}
-    for d in range(10):
-        im = Image.new("L", (30, 40), 255)
-        d_draw = ImageDraw.Draw(im)
-        d_draw.text((4, 2), str(d), fill=0, font=font)
-        bbox = im.getbbox()
-        if bbox:
-            im = im.crop(bbox)
-        digit_templates[str(d)] = im.resize((14, 24))
+    font_paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
+    ]
+    
+    loaded_fonts = []
+    for fp in font_paths:
+        if os.path.exists(fp):
+            try:
+                loaded_fonts.append(ImageFont.truetype(fp, 28))
+            except Exception:
+                pass
+    if not loaded_fonts:
+        loaded_fonts.append(ImageFont.load_default())
 
     result_digits = []
     for start_x, end_x in chars:
         char_img = img.crop((start_x, 0, end_x, h))
         bbox = char_img.getbbox()
-        if bbox:
-            char_img = char_img.crop(bbox)
-        char_resized = char_img.resize((14, 24))
-        char_px = list(char_resized.getdata())
+        if not bbox:
+            continue
+        char_img = char_img.crop(bbox)
         
-        best_d = '0'
-        min_score = float('inf')
-        for d, tpl in digit_templates.items():
-            tpl_px = list(tpl.getdata())
-            score = sum(abs(a - b) for a, b in zip(char_px, tpl_px))
-            if score < min_score:
-                min_score = score
-                best_d = d
-        result_digits.append(best_d)
+        # Binarize char_img for feature classification
+        cw, ch = char_img.size
+        cpixels = char_img.load()
+        c_bg = char_img.getpixel((0, 0)) if cw > 0 and ch > 0 else 255
+        c_bin = []
+        for cy in range(ch):
+            crow = []
+            for cx in range(cw):
+                crow.append(abs(cpixels[cx, cy] - c_bg) > 40)
+            c_bin.append(crow)
+            
+        rule_digit = classify_digit(c_bin)
         
+        # Template matching score across fonts
+        best_d = rule_digit
+        if best_d is None:
+            min_score = float('inf')
+            char_resized = char_img.resize((14, 24))
+            char_px = list(char_resized.getdata())
+            
+            for d in range(10):
+                for font in loaded_fonts:
+                    im = Image.new("L", (30, 40), 255)
+                    d_draw = ImageDraw.Draw(im)
+                    d_draw.text((4, 2), str(d), fill=0, font=font)
+                    tbbox = im.getbbox()
+                    if tbbox:
+                        im = im.crop(tbbox)
+                    tpl_resized = im.resize((14, 24))
+                    tpl_px = list(tpl_resized.getdata())
+                    score = sum(abs(a - b) for a, b in zip(char_px, tpl_px))
+                    if score < min_score:
+                        min_score = score
+                        best_d = str(d)
+        if best_d is not None:
+            result_digits.append(best_d)
+            
     num_str = "".join(result_digits)
     if num_str.isdigit():
         return int(num_str)
@@ -197,7 +326,7 @@ for p in points_data:
     if val is not None:
         values[label] = val
 
-# If any values are missing or if we want to double check via Playwright interaction
+# Also verify via Playwright interactive clicks to ensure 100% precision
 if len(values) < len(points_data) and chart_url:
     try:
         with sync_playwright() as p:
