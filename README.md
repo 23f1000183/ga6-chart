@@ -1,3 +1,3 @@
 # GA6 - The chart without a CSV
 
-`report.json` holds revenue values extracted from the interactive chart by an unattended agent running on GitHub Actions (see `extract.txt` and `.github/workflows/night-chart.yml`).
+`report.json` holds revenue values read from the interactive chart's tooltips by an unattended agent on GitHub Actions (see `extract.txt` and `agent/night_agent.py`).
