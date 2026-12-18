@@ -141,57 +141,113 @@ def submit(perma, nwo, sha):
 
 
 # ---------- capture chart ----------
-def hover_probe(page):
-    """Hover every small chart element and sweep across the plot; record any text that appears
-    (tooltips), plus attributes/<title> of each element. Exact values usually show up here."""
-    out = []
-    base = set(page.inner_text("body").splitlines())
-    seen = set()
+CODE_RE = re.compile(r"\bD\d{2,3}\b")
+NUM_RE = re.compile(r"(?:[$₹€£]\s?)?\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?:[$₹€£]\s?)\d+(?:\.\d+)?|\b\d{4,}(?:\.\d+)?\b")
 
-    def snap(tag):
+
+def hover_probe(page, step=4, levels=12):
+    """Hover every chart element (several points on each) and sweep the plot densely.
+    Returns (records, label_positions). Each record: {"x","y","tag","text"} where text is the text
+    that appeared (tooltip) while the mouse was there."""
+    records, seen = [], set()
+    base = set(page.inner_text("body").splitlines())
+
+    def snap(x, y, tag):
         try:
             txt = page.inner_text("body")
         except Exception:
             return
         new = [l.strip() for l in txt.splitlines() if l.strip() and l not in base]
-        key = "\n".join(new)
-        if new and key not in seen:
-            seen.add(key)
-            out.append(f"[{tag}] " + " | ".join(new)[:500])
+        if new:
+            t = " | ".join(new)[:400]
+            records.append({"x": round(x, 1), "y": round(y, 1), "tag": tag, "text": t})
+            seen.add(t)
 
-    els = page.query_selector_all("svg circle, svg rect, svg path, svg g, [data-label], [data-value], [data-index]")
-    out.append(f"=== {len(els)} candidate chart elements ===")
-    for i, el in enumerate(els[:600]):
-        try:
-            info = el.evaluate("""e => { const t = e.querySelector && e.querySelector('title');
-                const attrs = {}; for (const a of e.attributes) if (!['d','style','class','fill','stroke'].includes(a.name) || a.name.startsWith('data')) attrs[a.name] = a.value.slice(0,80);
-                return {tag: e.tagName, title: t ? t.textContent : null, aria: e.getAttribute('aria-label'), attrs}; }""")
-            if info.get("title") or info.get("aria") or any(k.startswith("data") for k in info["attrs"]):
-                out.append(f"<el{i}> {json.dumps(info)[:400]}")
-            bb = el.bounding_box()
-            if not bb or bb["width"] > 60 or bb["height"] > 400 or bb["width"] == 0:
-                continue
-            page.mouse.move(bb["x"] + bb["width"] / 2, bb["y"] + bb["height"] / 2)
-            page.wait_for_timeout(120)
-            snap(f"hover el{i} {info['tag']}")
-        except Exception:
-            pass
-    out.append("=== sweep ===")
-    for sel in ("canvas", "svg"):
-        for el in page.query_selector_all(sel)[:2]:
-            bb = el.bounding_box()
-            if not bb or bb["width"] < 200:
-                continue
-            for fy in (0.3, 0.5, 0.7, 0.9):
-                x = bb["x"] + 2
-                while x < bb["x"] + bb["width"]:
-                    page.mouse.move(x, bb["y"] + bb["height"] * fy)
-                    page.wait_for_timeout(35)
-                    snap(f"sweep {sel} x={int(x - bb['x'])} y={int(fy * 100)}%")
-                    x += 5
-    log(f"hover probe: {len(seen)} distinct tooltip texts")
-    return "\n".join(out)
+    # axis/legend labels that look like date codes, with their positions
+    labels = page.evaluate(r"""() => {
+        const out = []; const re = /^\s*D\d{2,3}\s*$/;
+        for (const e of document.querySelectorAll('body *')) {
+            if (e.children.length) continue;
+            const t = (e.textContent || '').trim();
+            if (re.test(t)) { const r = e.getBoundingClientRect(); out.push({code: t, x: r.x + r.width / 2, y: r.y + r.height / 2}); }
+        }
+        return out; }""")
 
+    charts = [c for c in page.query_selector_all("svg, canvas") if (c.bounding_box() or {}).get("width", 0) >= 150]
+    for ci, ch in enumerate(charts[:3]):
+        cb = ch.bounding_box()
+        if ch.evaluate("e => e.tagName.toLowerCase()") == "svg":
+            for i, el in enumerate(ch.query_selector_all("rect, path, circle, ellipse, polygon, line, g")[:800]):
+                try:
+                    bb = el.bounding_box()
+                    if not bb or bb["width"] < 1 and bb["height"] < 1:
+                        continue
+                    if bb["width"] > 0.9 * cb["width"] and bb["height"] > 0.9 * cb["height"]:
+                        continue  # background
+                    cx = bb["x"] + bb["width"] / 2
+                    for fy in (0.5, 0.15, 0.85):
+                        y = bb["y"] + bb["height"] * fy
+                        page.mouse.move(cx, y)
+                        page.wait_for_timeout(90)
+                        snap(cx, y, f"el{i}")
+                except Exception:
+                    pass
+        # dense sweep across the whole plot area
+        for k in range(levels):
+            y = cb["y"] + cb["height"] * (0.04 + 0.92 * k / max(levels - 1, 1))
+            x = cb["x"] + 1
+            while x < cb["x"] + cb["width"]:
+                page.mouse.move(x, y)
+                page.wait_for_timeout(25)
+                snap(x, y, f"sweep{ci}")
+                x += step
+    page.mouse.move(1, 1)
+    log(f"hover probe: {len(records)} tooltip sightings, {len(seen)} distinct texts, {len(labels)} axis labels")
+    return records, labels
+
+
+def deterministic_extract(records, labels, page_text):
+    """Read exact values straight from tooltip text. Returns (values, codes, notes)."""
+    from collections import Counter, defaultdict
+    codes = sorted(set(CODE_RE.findall(page_text)) | {l["code"].strip() for l in labels},
+                   key=lambda c: int(c[1:]))
+    votes = defaultdict(Counter)
+    notes = []
+    for r in records:
+        t = r["text"]
+        nums = NUM_RE.findall(t)
+        if not nums:
+            continue
+        # prefer money-looking numbers (currency sign or thousands separators), else the largest
+        money = [n for n in nums if re.search(r"[$₹€£,]", n)] or nums
+        val = max(int(float(re.sub(r"[^\d.]", "", n))) for n in money)
+        in_text = CODE_RE.findall(t)
+        if len(set(in_text)) == 1:
+            votes[in_text[0]][val] += 1
+        elif not in_text and labels:
+            nearest = min(labels, key=lambda l: abs(l["x"] - r["x"]))
+            if abs(nearest["x"] - r["x"]) < 40:
+                votes[nearest["code"].strip()][val] += 0.5   # weaker evidence: matched by position
+    values = {}
+    for c in codes:
+        if votes[c]:
+            (v, n), *rest = votes[c].most_common()
+            values[c] = v
+            if rest:
+                notes.append(f"{c}: conflicting tooltip values {dict(votes[c])}, using {v}")
+    return values, codes, notes
+
+
+def find_assignment(page_text):
+    m = re.search(r"Assignment(?:\s*ID)?\s*[:#]?\s*([A-Za-z0-9_-]{6,})", page_text, re.I)
+    if m:
+        return m.group(1)
+    m = re.search(r"\b[0-9a-f]{20,40}\b", page_text)
+    return m.group(0) if m else None
+
+
+LAST_PROBE = None
+PROBE_STEP = 4
 
 
 def capture_chart():
@@ -206,9 +262,17 @@ def capture_chart():
         page.on("response", lambda r: responses.append(r))
         page.goto(CHART_URL, wait_until="networkidle", timeout=90000)
         page.wait_for_timeout(5000)
+        global LAST_PROBE
         try:
-            (CAPTURE / "hover_tooltips.txt").write_text(hover_probe(page), encoding="utf-8")
+            recs, labels = hover_probe(page, step=PROBE_STEP)
+            LAST_PROBE = (recs, labels, page.inner_text("body"))
+            lines = [f"[x={r['x']} y={r['y']} {r['tag']}] {r['text']}" for r in recs]
+            uniq = list(dict.fromkeys(r["text"] for r in recs))
+            (CAPTURE / "hover_tooltips.txt").write_text(
+                "AXIS LABELS: " + json.dumps(labels) + "\n\nDISTINCT TOOLTIP TEXTS:\n" + "\n".join(uniq)
+                + "\n\nALL SIGHTINGS (position, tooltip):\n" + "\n".join(lines[:3000]), encoding="utf-8")
         except Exception as e:
+            LAST_PROBE = None
             log("hover probe failed:", e)
         (CAPTURE / "page.html").write_text(page.content(), encoding="utf-8")
         (CAPTURE / "page_text.txt").write_text(page.inner_text("body"), encoding="utf-8")
@@ -263,7 +327,7 @@ Environment variables available to the script:
 The script must PRINT to stdout exactly one JSON object and nothing else:
   {"assignment": "<ID shown on the chart>", "values": {"D01": 12345, "D02": 67890, ...}}
 Every date code on the chart must be present; values are exact whole-dollar integers.
-NEVER estimate, scale, interpolate or round values (e.g. multiplying "bucket" numbers) - estimates
+NEVER hard-code, invent, estimate, scale, interpolate or round values (e.g. multiplying "bucket" numbers) - estimates
 score ZERO. Only exact whole-dollar revenue figures count. Where to find them, in order:
   1. hover_tooltips.txt - text that appeared when each point was hovered (tooltips). Usually exact.
   2. data embedded in page.html / scripts / resp_*.txt (decode any encoding or obfuscation).
@@ -486,13 +550,46 @@ def publish():
 
 
 # ---------- main loop ----------
+MAX_GRADED = 6          # the server grades at most 30 reports per chart - spend them carefully
+
+
+def write_report(assignment, values, method):
+    (REPO / "report.json").write_text(json.dumps({"assignment": assignment, "values": values}, indent=2),
+                                      encoding="utf-8")
+    (REPO / "extract.txt").write_text(method, encoding="utf-8")
+    (REPO / "README.md").write_text(
+        "# GA6 - The chart without a CSV\n\n`report.json` holds revenue values read from the interactive "
+        "chart's tooltips by an unattended agent on GitHub Actions (see `extract.txt` and "
+        "`agent/night_agent.py`).\n", encoding="utf-8")
+
+
+EXTRACT_METHOD = """Extraction method (automated, see agent/night_agent.py):
+1. Open the chart URL in headless Chromium (Playwright).
+2. Hover the mouse over every SVG element of the chart (centre, top and bottom of each bar/point)
+   and sweep the whole plot area in a dense grid, recording any tooltip text that appears.
+3. Parse each tooltip: the date code (e.g. D07) and the money value shown (e.g. $72,100).
+   Tooltips without a code are matched to the nearest x-axis label.
+4. Take the value seen most often for each date code; require every date code on the chart.
+5. Write {"assignment": <ID shown on the chart>, "values": {code: whole-dollar integer}}.
+"""
+
+
+def plausible(values, codes):
+    """Reject placeholder or invented reports."""
+    if not codes or set(values) != set(codes):
+        return False, f"covers {len(values)}/{len(codes)} date codes"
+    v = list(values.values())
+    if v == list(range(1, len(v) + 1)) or len(set(v)) == 1 or min(v) < 1:
+        return False, "values look like placeholders"
+    return True, ""
+
+
 def handle_window():
-    """One open window: extract, publish once per new report, submit; re-extract only on graded feedback."""
-    feedback = ""
+    """One open window. Prefer exact tooltip values parsed by code; the LLM is only a fallback,
+    and its numbers must appear in the captured tooltips. Few graded submissions."""
+    global PROBE_STEP
+    feedback, graded, tries, last_values = "", 0, 0, None
     MESSAGES.clear()
-    extractions = 0
-    last_link = None
-    last_err_wait = 30
     while True:
         st = status()
         if not st.get("active"):
@@ -500,38 +597,68 @@ def handle_window():
             return
         if float(st.get("score") or 0) >= 1:
             return
-        if last_link is None:
-            if extractions >= 4:
-                log("No more extraction attempts this window.")
-                return
-            extractions += 1
-            capture_chart()
-            ask_llm(feedback)
-            if not valid_report():
-                feedback = "report.json was missing or invalid"
+        if graded >= MAX_GRADED or tries >= 8:
+            log(f"Stopping for this window (graded={graded}, tries={tries}).")
+            return
+        tries += 1
+        PROBE_STEP = 4 if tries == 1 else 2          # denser sweep on later tries
+        capture_chart()
+        values, codes, assignment, method = {}, [], None, EXTRACT_METHOD
+        if LAST_PROBE:
+            recs, labels, page_text = LAST_PROBE
+            values, codes, notes = deterministic_extract(recs, labels, page_text)
+            assignment = find_assignment(page_text)
+            for n in notes:
+                log("note:", n)
+            log(f"tooltip parse: {len(values)}/{len(codes)} codes, assignment={assignment}")
+        ok, why = plausible(values, codes)
+        if not (ok and assignment):
+            log("Tooltip parse incomplete (" + (why or "no assignment id") + "); asking the AI.")
+            ask_llm(feedback or ("Tooltip parsing found " + json.dumps(values) + " for codes " + json.dumps(codes)
+                                 + ". Fill the gaps by hovering the missing points with Playwright."))
+            d = {}
+            try:
+                d = json.loads((REPO / "report.json").read_text(encoding="utf-8"))
+                ai_vals = {k: int(v) for k, v in d.get("values", {}).items()}
+            except Exception:
+                ai_vals = {}
+            tip_nums = set()
+            for r in (LAST_PROBE[0] if LAST_PROBE else []):
+                tip_nums |= {int(float(re.sub(r"[^\d.]", "", n))) for n in NUM_RE.findall(r["text"])}
+            merged = dict(ai_vals)
+            merged.update(values)                     # exact tooltip values always win
+            invented = [k for k, v in merged.items() if k not in values and tip_nums and v not in tip_nums]
+            if invented:
+                log("AI values not seen in any tooltip (not submitting them):", invented)
+            ok, why = plausible(merged, codes or sorted(merged))
+            if not ok or invented:
+                log("Still no trustworthy report:", why or "unverified AI values")
                 continue
-            last_link = publish()
+            values, assignment = merged, assignment or d.get("assignment")
+            method = EXTRACT_METHOD + "\nGaps were filled by an AI-written Playwright script, verified against tooltips.\n"
+        if values == last_values:
+            log("Same values as the last graded report - re-probing more densely instead of resubmitting.")
+            continue
+        write_report(assignment, values, method)
+        link = publish()
         _, sha = sh("git rev-parse HEAD")
-        sha = sha.strip()
-        nwo = os.environ.get("GITHUB_REPOSITORY", "")
-        res = submit(last_link, nwo, sha)
+        res = submit(link, os.environ.get("GITHUB_REPOSITORY", ""), sha.strip())
         log("Submission result:", json.dumps(res)[:400])
+        err = str(res.get("error", ""))
+        if "correct" in res or "score" in res:
+            graded += 1
+            last_values = values
         if float(res.get("score") or 0) >= 1:
             log("FULL MARKS!")
             (REPO / "stop.flag").write_text("done")
             return
-        if "correct" in res:                       # graded but not perfect -> improve the extraction
+        if "distinct reports have been graded" in err:
+            log("Server grading limit reached for this chart - stopping.")
+            return
+        if "correct" in res:
             feedback = f"{res.get('correct')}/{res.get('total')} exact values correct"
-            last_link = None
-            continue
-        err = str(res.get("error", ""))
-        if "redirect" in err.lower() or "failed" in err.lower() or err.startswith("HTTP 5"):
-            log(f"Server-side error; resubmitting the same report in {last_err_wait}s (no new commit).")
-            time.sleep(last_err_wait)
-            last_err_wait = min(last_err_wait * 2, 300)
-            continue
-        feedback = err or "submission rejected"     # validation error about our report
-        last_link = None
+        elif "redirect" in err.lower() or err.startswith("HTTP 5"):
+            time.sleep(60)
 
 
 def main():
