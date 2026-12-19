@@ -142,7 +142,147 @@ def submit(perma, nwo, sha):
 
 # ---------- capture chart ----------
 CODE_RE = re.compile(r"\bD\d{2,3}\b")
-NUM_RE = re.compile(r"(?:[$₹€£]\s?)?\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?:[$₹€£]\s?)\d+(?:\.\d+)?|\b\d{4,}(?:\.\d+)?\b")
+NUM_RE = re.compile(r"(?:[$₹€£]\s?)?\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?:[$₹€£]\s?)\d+(?:\.\d+)?|\b\d+(?:\.\d+)?\b")
+
+# JS run inside the chart page: reads the data the chart library keeps on its elements
+# (d3 __data__, Chart.js, Plotly, Highcharts, ECharts), point positions, axis ticks.
+STRUCT_JS = r"""() => {
+  const CODE = /^\s*D\d{2,3}\s*$/;
+  const recs = [];
+  const numKeys = o => Object.keys(o).filter(k => typeof o[k] === 'number' && isFinite(o[k]));
+  const pickNum = o => {
+    const ks = numKeys(o); if (!ks.length) return null;
+    const pref = ks.find(k => /rev|value|amount|sales|total|usd|money|y$/i.test(k));
+    return o[pref || ks[ks.length - 1]];
+  };
+  const fromObj = (o, src) => {
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return;
+    const code = Object.values(o).find(v => typeof v === 'string' && CODE.test(v));
+    const v = pickNum(o);
+    if (code && v !== null) recs.push({code: code.trim(), value: v, src});
+  };
+  const fromAny = (d, src, depth) => {
+    if (depth > 3 || d == null) return;
+    if (Array.isArray(d)) { d.slice(0, 500).forEach(x => fromAny(x, src, depth + 1)); return; }
+    if (typeof d === 'object') { fromObj(d, src);
+      for (const k of Object.keys(d).slice(0, 40)) { const v = d[k]; if (v && typeof v === 'object') fromAny(v, src, depth + 1); } }
+  };
+  try { document.querySelectorAll('svg *').forEach(e => { if (e.__data__ !== undefined) fromAny(e.__data__, 'd3', 0); }); } catch (e) {}
+  try { const C = window.Chart; const inst = C && (C.instances ? Object.values(C.instances) : []);
+    (inst || []).forEach(ch => { const d = ch.data || ch.config.data; const labels = d.labels || [];
+      d.datasets.forEach(ds => ds.data.forEach((v, i) => {
+        const n = typeof v === 'number' ? v : (v && (v.y ?? v.value));
+        const code = typeof labels[i] === 'string' && CODE.test(labels[i]) ? labels[i] : (v && v.x);
+        if (typeof n === 'number' && typeof code === 'string' && CODE.test(code)) recs.push({code: code.trim(), value: n, src: 'chartjs'});
+        else if (v && typeof v === 'object') fromObj(v, 'chartjs'); })); }); } catch (e) {}
+  try { document.querySelectorAll('.js-plotly-plot').forEach(gd => (gd.data || []).forEach(t => (t.x || []).forEach((x, i) => {
+        if (typeof x === 'string' && CODE.test(x) && typeof t.y[i] === 'number') recs.push({code: x.trim(), value: t.y[i], src: 'plotly'}); }))); } catch (e) {}
+  try { (window.Highcharts && Highcharts.charts || []).forEach(ch => ch && ch.series.forEach(se => se.points.forEach(pt => {
+        const code = pt.category || pt.name; if (typeof code === 'string' && CODE.test(code)) recs.push({code: code.trim(), value: pt.y, src: 'highcharts'}); }))); } catch (e) {}
+  try { if (window.echarts) document.querySelectorAll('div').forEach(el => { const ins = echarts.getInstanceByDom(el); if (!ins) return;
+        const op = ins.getOption(); const cats = ((op.xAxis || [])[0] || {}).data || [];
+        (op.series || []).forEach(se => (se.data || []).forEach((v, i) => { const n = typeof v === 'number' ? v : (v && (Array.isArray(v.value) ? v.value[1] : v.value));
+          const c = cats[i] && (cats[i].value || cats[i]); if (typeof c === 'string' && CODE.test(c) && typeof n === 'number') recs.push({code: c.trim(), value: n, src: 'echarts'}); })); }); } catch (e) {}
+
+  // point positions (screen coordinates): circles / small markers and line-path vertices
+  const pts = [];
+  document.querySelectorAll('svg circle, svg ellipse').forEach(c => { const r = c.getBoundingClientRect();
+    if (r.width > 0 && r.width < 40) pts.push({x: r.x + r.width / 2, y: r.y + r.height / 2, kind: 'marker'}); });
+  document.querySelectorAll('svg path, svg polyline').forEach(p => {
+    const fill = getComputedStyle(p).fill; const d = p.getAttribute('d') || p.getAttribute('points') || '';
+    if (!(fill === 'none' || fill === 'transparent' || fill === 'rgba(0, 0, 0, 0)')) return;
+    if (/[CcSsQqTtAaHhVv]/.test(d.replace(/e[-+]/g, ''))) return;     // only straight polylines
+    const nums = (d.match(/-?\d*\.?\d+(?:e[-+]?\d+)?/g) || []).map(Number);
+    if (nums.length < 8) return;
+    const m = p.getScreenCTM(); if (!m) return;
+    for (let i = 0; i + 1 < nums.length; i += 2) { const x = nums[i], y = nums[i + 1];
+      pts.push({x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f, kind: 'vertex'}); } });
+
+  // numeric axis ticks (for the y scale) and code labels (for x)
+  const ticks = [], codes = [];
+  document.querySelectorAll('svg text, svg tspan, div, span').forEach(e => {
+    if (e.children.length) return; const t = (e.textContent || '').trim(); const r = e.getBoundingClientRect();
+    if (!r.width) return;
+    if (CODE.test(t)) codes.push({code: t, x: r.x + r.width / 2, y: r.y + r.height / 2});
+    const m = t.replace(/[$₹€£,\s]/g, '').match(/^(-?\d+(?:\.\d+)?)([kKmM]?)$/);
+    if (m) { let v = parseFloat(m[1]); if (/k/i.test(m[2])) v *= 1e3; if (/m/i.test(m[2])) v *= 1e6;
+      ticks.push({v, x: r.x + r.width / 2, y: r.y + r.height / 2}); } });
+  return {recs, pts: pts.slice(0, 600), ticks, codes};
+}"""
+
+
+def fit(xs, ys):
+    """least-squares line y = a*x + b"""
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    if sxx == 0:
+        return None
+    a = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+    return a, my - a * mx
+
+
+def structure_probe(page):
+    """Chart-library data + per-point hovering. Returns (data_votes, point_records, geom_values, codes)."""
+    try:
+        st = page.evaluate(STRUCT_JS)
+    except Exception as e:
+        log("structure probe failed:", str(e)[:200])
+        return [], [], {}, []
+    data = st.get("recs", [])
+    labels = st.get("codes", [])
+    # unique points, by x (one per date) - prefer markers, else line vertices
+    pts = [p for p in st.get("pts", []) if p["kind"] == "marker"] or [p for p in st.get("pts", [])]
+    uniq = []
+    for p_ in sorted(pts, key=lambda q: q["x"]):
+        if not uniq or abs(p_["x"] - uniq[-1]["x"]) > 3:
+            uniq.append(p_)
+    # x position -> date code, from the axis labels (handles axes that label only every 2nd date)
+    code_of = {}
+    lab = sorted({(round(l["x"]), int(l["code"].strip()[1:])) for l in labels})
+    width = max(len(l["code"].strip()) - 1 for l in labels) if labels else 2
+    if len(lab) >= 2:
+        f = fit([x for x, _ in lab], [n for _, n in lab])
+        if f:
+            for i, p_ in enumerate(uniq):
+                n = round(f[0] * p_["x"] + f[1])
+                if n >= 1:
+                    code_of[i] = f"D{n:0{width}d}"
+    # hover each point exactly (and slightly around it) and record tooltips
+    base = set(page.inner_text("body").splitlines())
+    recs = []
+    for i, p_ in enumerate(uniq[:200]):
+        for dx, dy in ((0, 0), (0, -3), (2, 0), (-2, 0), (0, 3)):
+            try:
+                page.mouse.move(1, 1)                 # leave, so the next hover fires fresh events
+                page.wait_for_timeout(30)
+                page.mouse.move(p_["x"] + dx, p_["y"] + dy, steps=3)
+                page.wait_for_timeout(120)
+                txt = page.inner_text("body")
+            except Exception:
+                continue
+            new = [l.strip() for l in txt.splitlines() if l.strip() and l not in base]
+            if new:
+                recs.append({"x": p_["x"], "y": p_["y"], "tag": "point", "code": code_of.get(i),
+                             "text": " | ".join(new)[:400]})
+                break
+    page.mouse.move(1, 1)
+    # geometry estimate (last resort): y pixel -> value from the numeric axis ticks
+    geom = {}
+    ticks = st.get("ticks", [])
+    if ticks and uniq and code_of:
+        left = min(t["x"] for t in ticks)
+        ycol = [t for t in ticks if abs(t["x"] - left) < 60]
+        if len(ycol) >= 2:
+            f = fit([t["y"] for t in ycol], [t["v"] for t in ycol])
+            if f:
+                for i, p_ in enumerate(uniq):
+                    if i in code_of:
+                        geom[code_of[i]] = round(f[0] * p_["y"] + f[1])
+    codes = sorted(set(code_of.values()) | {d["code"] for d in data}, key=lambda c: int(c[1:]))
+    log(f"structure probe: {len(data)} library data points, {len(uniq)} chart points, "
+        f"{len(recs)} point tooltips, {len(codes)} codes")
+    return data, recs, geom, codes
 
 
 def hover_probe(page, step=4, levels=12):
@@ -206,17 +346,28 @@ def hover_probe(page, step=4, levels=12):
     return records, labels
 
 
-def deterministic_extract(records, labels, page_text):
-    """Read exact values straight from tooltip text. Returns (values, codes, notes)."""
+def deterministic_extract(records, labels, page_text, sdata=(), scodes=()):
+    """Read exact values from the chart library's data and tooltip text. Returns (values, codes, notes)."""
     from collections import Counter, defaultdict
-    codes = sorted(set(CODE_RE.findall(page_text)) | {l["code"].strip() for l in labels},
-                   key=lambda c: int(c[1:]))
+    tip_codes = {c for r in records for c in CODE_RE.findall(r["text"])}
+    codes = sorted(set(CODE_RE.findall(page_text)) | {l["code"].strip() for l in labels}
+                   | tip_codes | set(scodes), key=lambda c: int(c[1:]))
     votes = defaultdict(Counter)
     notes = []
+    for d in sdata:
+        v = d.get("value")
+        if isinstance(v, (int, float)) and abs(v - round(v)) < 1e-6:
+            votes[d["code"]][int(round(v))] += 3        # the chart's own data: strongest evidence
+    point_xs = [(r["x"], r["code"]) for r in records if r.get("code")]
     for r in records:
         t = r["text"]
         nums = NUM_RE.findall(t)
         if not nums:
+            continue
+        if r.get("code") and not CODE_RE.findall(t):
+            in_text = [r["code"]]
+            money = [n for n in nums if re.search(r"[$₹€£,]", n)] or nums
+            votes[in_text[0]][max(int(float(re.sub(r"[^\d.]", "", n))) for n in money)] += 1
             continue
         # prefer money-looking numbers (currency sign or thousands separators), else the largest
         money = [n for n in nums if re.search(r"[$₹€£,]", n)] or nums
@@ -224,6 +375,10 @@ def deterministic_extract(records, labels, page_text):
         in_text = CODE_RE.findall(t)
         if len(set(in_text)) == 1:
             votes[in_text[0]][val] += 1
+        elif not in_text and point_xs:
+            nx, nc = min(point_xs, key=lambda q: abs(q[0] - r["x"]))
+            if abs(nx - r["x"]) < 15:
+                votes[nc][val] += 0.5
         elif not in_text and labels:
             nearest = min(labels, key=lambda l: abs(l["x"] - r["x"]))
             if abs(nearest["x"] - r["x"]) < 40:
@@ -264,8 +419,10 @@ def capture_chart():
         page.wait_for_timeout(5000)
         global LAST_PROBE
         try:
+            sdata, precs, geom, scodes = structure_probe(page)
             recs, labels = hover_probe(page, step=PROBE_STEP)
-            LAST_PROBE = (recs, labels, page.inner_text("body"))
+            recs = precs + recs
+            LAST_PROBE = (recs, labels, page.inner_text("body"), sdata, geom, scodes)
             lines = [f"[x={r['x']} y={r['y']} {r['tag']}] {r['text']}" for r in recs]
             uniq = list(dict.fromkeys(r["text"] for r in recs))
             (CAPTURE / "hover_tooltips.txt").write_text(
@@ -597,7 +754,7 @@ def handle_window():
             return
         if float(st.get("score") or 0) >= 1:
             return
-        if graded >= MAX_GRADED or tries >= 8:
+        if graded >= MAX_GRADED or tries >= 20:
             log(f"Stopping for this window (graded={graded}, tries={tries}).")
             return
         tries += 1
@@ -605,8 +762,8 @@ def handle_window():
         capture_chart()
         values, codes, assignment, method = {}, [], None, EXTRACT_METHOD
         if LAST_PROBE:
-            recs, labels, page_text = LAST_PROBE
-            values, codes, notes = deterministic_extract(recs, labels, page_text)
+            recs, labels, page_text, sdata, geom, scodes = LAST_PROBE
+            values, codes, notes = deterministic_extract(recs, labels, page_text, sdata, scodes)
             assignment = find_assignment(page_text)
             for n in notes:
                 log("note:", n)
@@ -623,6 +780,8 @@ def handle_window():
             except Exception:
                 ai_vals = {}
             tip_nums = set()
+            for d in (LAST_PROBE[3] if LAST_PROBE else []):
+                tip_nums.add(int(round(d["value"])))
             for r in (LAST_PROBE[0] if LAST_PROBE else []):
                 tip_nums |= {int(float(re.sub(r"[^\d.]", "", n))) for n in NUM_RE.findall(r["text"])}
             merged = dict(ai_vals)
@@ -633,6 +792,27 @@ def handle_window():
             ok, why = plausible(merged, codes or sorted(merged))
             if not ok or invented:
                 log("Still no trustworthy report:", why or "unverified AI values")
+                geom = LAST_PROBE[4] if LAST_PROBE else {}
+                if tries >= 3 and geom and graded < 2:
+                    gv = dict(geom)
+                    gv.update(values)
+                    gok, _ = plausible(gv, codes or sorted(gv))
+                    if gok and assignment:
+                        log("Submitting a best-effort report read from the chart geometry.")
+                        values = gv
+                        method = EXTRACT_METHOD + "\nMissing values were read from point positions against the axis scale.\n"
+                        write_report(assignment, values, method)
+                        link = publish()
+                        _, sha = sh("git rev-parse HEAD")
+                        res = submit(link, os.environ.get("GITHUB_REPOSITORY", ""), sha.strip())
+                        log("Submission result:", json.dumps(res)[:400])
+                        if "correct" in res or "score" in res:
+                            graded += 1
+                            last_values = values
+                            feedback = f"{res.get('correct')}/{res.get('total')} exact values correct"
+                        if float(res.get("score") or 0) >= 1:
+                            (REPO / "stop.flag").write_text("done")
+                            return
                 continue
             values, assignment = merged, assignment or d.get("assignment")
             method = EXTRACT_METHOD + "\nGaps were filled by an AI-written Playwright script, verified against tooltips.\n"
